@@ -1,141 +1,146 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker, { isImmutable, parseRange, MAX_OBJECT } from "./index.js";
+import { gzipSync } from "node:zlib";
+import { createHash } from "node:crypto";
+import worker, { syncRepo, syncAll, parseRepomd, parsePrimary } from "./index.js";
 
-// The Workers runtime provides FixedLengthStream; a pass-through stream stands in for it here.
 globalThis.FixedLengthStream = class {
   constructor(length) { this.length = length; const ts = new TransformStream(); this.readable = ts.readable; this.writable = ts.writable; }
 };
+const sha = (b) => createHash("sha256").update(b).digest("hex");
+
+// --- a tiny repository: two packages, gzip metadata, a signature
+function makeRepo(repo, packages, { corrupt } = {}) {
+  const files = new Map();
+  const entries = packages.map((p) => {
+    const bytes = new TextEncoder().encode(p.content);
+    files.set(`${repo}/Packages/${p.name[0]}/${p.name}.rpm`, corrupt === p.name ? new TextEncoder().encode("tampered!") : bytes);
+    return `<package type="rpm"><name>${p.name}</name><checksum type="sha256" pkgid="YES">${sha(bytes)}</checksum><size package="${bytes.length}" installed="1" archive="1"/><location href="Packages/${p.name[0]}/${p.name}.rpm"/></package>`;
+  });
+  const primary = gzipSync(`<?xml version="1.0"?><metadata packages="${packages.length}">${entries.join("")}</metadata>`);
+  const other = gzipSync("<otherdata/>");
+  const pName = `repodata/${sha(primary)}-primary.xml.gz`, oName = `repodata/${sha(other)}-other.xml.gz`;
+  files.set(`${repo}/${pName}`, primary); files.set(`${repo}/${oName}`, other);
+  const repomd = `<repomd><revision>1</revision><data type="primary"><checksum type="sha256">${sha(primary)}</checksum><open-checksum type="sha256">0000</open-checksum><location href="${pName}"/></data><data type="other"><checksum type="sha256">${sha(other)}</checksum><location href="${oName}"/></data></repomd>`;
+  files.set(`${repo}/repodata/repomd.xml`, new TextEncoder().encode(repomd));
+  files.set(`${repo}/repodata/repomd.xml.asc`, new TextEncoder().encode("-----BEGIN PGP SIGNATURE-----"));
+  return files;
+}
 
 function fakeR2() {
-  const store = new Map();
-  const enc = new TextEncoder();
-  const objectOf = (key, entry, bytes) => ({
-    key, size: entry.bytes.length, httpEtag: '"' + key.length + '"', httpMetadata: entry.meta,
-    body: new Response(bytes).body,
-  });
+  const store = new Map(); const log = [];
+  const objectOf = (key, bytes) => ({ key, size: bytes.length, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), body: new Response(bytes).body });
   return {
-    store,
-    async head(key) { const e = store.get(key); return e ? objectOf(key, e, e.bytes) : null; },
-    async get(key, opts) {
-      const e = store.get(key); if (!e) return null;
-      const bytes = opts?.range ? e.bytes.slice(opts.range.offset, opts.range.offset + opts.range.length) : e.bytes;
-      return objectOf(key, e, bytes);
+    store, log,
+    async head(key) { return store.has(key) ? objectOf(key, store.get(key)) : null; },
+    async get(key) { return store.has(key) ? objectOf(key, store.get(key)) : null; },
+    async put(key, value, opts) {
+      const bytes = value instanceof ArrayBuffer || ArrayBuffer.isView(value) ? new Uint8Array(value) : new Uint8Array(await new Response(value).arrayBuffer());
+      if (opts?.sha256 && sha(bytes) !== opts.sha256) throw new Error("R2: sha256 mismatch");
+      store.set(key, bytes); log.push(key);
     },
-    async put(key, stream, opts) { store.set(key, { bytes: new Uint8Array(await new Response(stream).arrayBuffer()), meta: opts?.httpMetadata }); },
-    async delete(key) { store.delete(key); },
   };
 }
 
-function withOrigin(handler) {
-  const calls = [];
+function withOrigin(files, hits = []) {
   const original = globalThis.fetch;
-  globalThis.fetch = async (input) => { const req = input instanceof Request ? input : new Request(input); calls.push(req.method + " " + new URL(req.url).pathname); return handler(req); };
-  return { calls, restore() { globalThis.fetch = original; } };
+  globalThis.fetch = async (url) => {
+    const path = new URL(url).pathname.slice(1); hits.push(path);
+    const f = files.get(path);
+    return f ? new Response(f, { status: 200, headers: { "Content-Length": String(f.length), "Content-Type": "application/octet-stream" } }) : new Response("nf", { status: 404 });
+  };
+  return () => { globalThis.fetch = original; };
 }
+const ENV = (extra = {}) => ({ ORIGIN: "https://origin.test", REPOS: "rolling/x86_64", MIRROR: fakeR2(), ...extra });
+const PK = [{ name: "alpha-1-1.noarch", content: "AAAA" }, { name: "beta-2-1.noarch", content: "BBBBBB" }];
 
-const PKG = "https://rpm.smechlabs.org/rolling/x86_64/Packages/s/smechos-test-1.0-1.smech1.noarch.rpm";
-const body = new TextEncoder().encode("0123456789abcdefghij");
-const rpmResponse = () => new Response(body, { status: 200, headers: { "Content-Type": "application/x-rpm", "Content-Length": String(body.length) } });
-
-test("only packages and hashed metadata are immutable", () => {
-  assert.equal(isImmutable("/rolling/x86_64/Packages/s/a-1-1.noarch.rpm"), true);
-  assert.equal(isImmutable("/rolling-testing-nonfree/x86_64/Packages/k/kmod-1.2~rc1-3.x86_64.rpm"), true);
-  assert.equal(isImmutable("/rolling/x86_64/repodata/" + "a".repeat(64) + "-primary.xml.zst"), true);
-  for (const p of ["/rolling/x86_64/repodata/repomd.xml", "/rolling/x86_64/repodata/repomd.xml.asc", "/keys/RPM-GPG-KEY-smechos-dev", "/README.txt",
-    "/rolling/x86_64/Packages/../../etc.rpm", "/rolling/x86_64/Packages//a.rpm", "/rolling/x86_64/Packages/a.txt", "/pulp/api/v3/status/", "/rolling/x86_64/repodata/ABC-primary.xml.zst"]) {
-    assert.equal(isImmutable(p), false, p);
-  }
+test("parsers read repomd.xml and primary.xml", () => {
+  const files = makeRepo("r", PK);
+  const e = parseRepomd(new TextDecoder().decode(files.get("r/repodata/repomd.xml")));
+  assert.deepEqual(e.map((x) => x.type), ["primary", "other"]);
+  assert.equal(e[0].algo, "sha256");
+  const prim = parsePrimary("<package type=\"rpm\"><checksum type=\"sha256\" pkgid=\"YES\">" + "a".repeat(64) + "</checksum><size package=\"7\"/><location href=\"Packages/a/x.rpm\"/></package>");
+  assert.deepEqual(prim, [{ href: "Packages/a/x.rpm", sha256: "a".repeat(64), size: 7 }]);
 });
 
-test("byte ranges", () => {
-  assert.deepEqual(parseRange("bytes=0-9", 100), { offset: 0, length: 10 });
-  assert.deepEqual(parseRange("bytes=90-", 100), { offset: 90, length: 10 });
-  assert.deepEqual(parseRange("bytes=-5", 100), { offset: 95, length: 5 });
-  assert.deepEqual(parseRange("bytes=50-500", 100), { offset: 50, length: 50 });
-  assert.equal(parseRange("bytes=100-", 100).invalid, true);
-  assert.equal(parseRange("bytes=9-3", 100).invalid, true);
-  assert.equal(parseRange(null, 100), null);
-  assert.equal(parseRange("bytes=0-1,5-6", 100), null);
-});
-
-test("a miss is fetched once, stored, and then served from R2", async () => {
-  const env = { CACHE: fakeR2() }; const origin = withOrigin(rpmResponse);
+test("a first sync copies everything and writes repomd.xml last", async () => {
+  const env = ENV(); const restore = withOrigin(makeRepo("rolling/x86_64", PK));
   try {
-    const first = await worker.fetch(new Request(PKG), env);
-    assert.equal(first.status, 200); assert.equal(first.headers.get("X-Smech-Cache"), "MISS");
-    assert.deepEqual(new Uint8Array(await first.arrayBuffer()), body);
-    const second = await worker.fetch(new Request(PKG), env);
-    assert.equal(second.headers.get("X-Smech-Cache"), "HIT");
-    assert.equal(second.headers.get("Cache-Control"), "public, max-age=31536000, immutable");
-    assert.deepEqual(new Uint8Array(await second.arrayBuffer()), body);
-    assert.equal(origin.calls.length, 1, "the origin must be asked only once: " + origin.calls);
-    assert.ok(env.CACHE.store.has("v1/rolling/x86_64/Packages/s/smechos-test-1.0-1.smech1.noarch.rpm"));
-  } finally { origin.restore(); }
+    const s = await syncRepo(env, "rolling/x86_64");
+    assert.equal(s.error, null); assert.equal(s.published, true); assert.equal(s.copied, 4);
+    const last = env.MIRROR.log.at(-1); assert.equal(last, "rolling/x86_64/repodata/repomd.xml");
+    assert.ok(env.MIRROR.log.indexOf("rolling/x86_64/repodata/repomd.xml.asc") < env.MIRROR.log.length - 1);
+    assert.ok(env.MIRROR.store.has("rolling/x86_64/Packages/a/alpha-1-1.noarch.rpm"));
+    assert.ok(env.MIRROR.log.slice(0, -2).every((k) => !k.endsWith("repomd.xml")), "no repomd before the files it refers to");
+  } finally { restore(); }
 });
 
-test("range requests are answered from R2 with 206", async () => {
-  const env = { CACHE: fakeR2() }; const origin = withOrigin(rpmResponse);
+test("an unchanged repository costs one request and writes nothing", async () => {
+  const env = ENV(); const hits = []; const restore = withOrigin(makeRepo("rolling/x86_64", PK), hits);
   try {
-    await (await worker.fetch(new Request(PKG), env)).arrayBuffer();
-    const r = await worker.fetch(new Request(PKG, { headers: { Range: "bytes=5-9" } }), env);
-    assert.equal(r.status, 206); assert.equal(r.headers.get("Content-Range"), "bytes 5-9/20");
-    assert.equal(await r.text(), "56789");
-    const bad = await worker.fetch(new Request(PKG, { headers: { Range: "bytes=500-" } }), env);
-    assert.equal(bad.status, 416);
-    const head = await worker.fetch(new Request(PKG, { method: "HEAD" }), env);
-    assert.equal(head.status, 200); assert.equal(head.headers.get("Content-Length"), "20"); assert.equal((await head.arrayBuffer()).byteLength, 0);
-  } finally { origin.restore(); }
+    await syncRepo(env, "rolling/x86_64");
+    const writes = env.MIRROR.log.length; hits.length = 0;
+    const s = await syncRepo(env, "rolling/x86_64");
+    assert.equal(s.complete, true); assert.equal(s.published, false);
+    assert.equal(env.MIRROR.log.length, writes); assert.equal(hits.length, 1);
+  } finally { restore(); }
 });
 
-test("a range request on a cold cache stores the whole object first", async () => {
-  const env = { CACHE: fakeR2() }; const origin = withOrigin(rpmResponse);
+test("a new package only copies what is new", async () => {
+  const env = ENV(); let restore = withOrigin(makeRepo("rolling/x86_64", PK));
   try {
-    const r = await worker.fetch(new Request(PKG, { headers: { Range: "bytes=0-3" } }), env);
-    assert.equal(r.status, 206); assert.equal(await r.text(), "0123");
-    assert.equal(env.CACHE.store.size, 1);
-  } finally { origin.restore(); }
+    await syncRepo(env, "rolling/x86_64"); restore();
+    const hits = []; restore = withOrigin(makeRepo("rolling/x86_64", [...PK, { name: "gamma-3-1.noarch", content: "CCC" }]), hits);
+    const s = await syncRepo(env, "rolling/x86_64");
+    assert.equal(s.published, true);
+    assert.ok(!hits.some((h) => h.includes("alpha") || h.includes("beta")), "old packages are not fetched again: " + hits);
+    assert.ok(env.MIRROR.store.has("rolling/x86_64/Packages/g/gamma-3-1.noarch.rpm"));
+  } finally { restore(); }
 });
 
-test("repomd.xml, signatures and keys pass through and are never stored", async () => {
-  const env = { CACHE: fakeR2() }; const origin = withOrigin(() => new Response("<repomd/>", { status: 200 }));
+test("a package that fails its checksum stops the run and repomd.xml is not published", async () => {
+  const env = ENV(); const restore = withOrigin(makeRepo("rolling/x86_64", PK, { corrupt: "beta-2-1.noarch" }));
   try {
-    for (const p of ["/rolling/x86_64/repodata/repomd.xml", "/rolling/x86_64/repodata/repomd.xml.asc", "/keys/RPM-GPG-KEY-smechos-dev"]) {
-      await worker.fetch(new Request("https://rpm.smechlabs.org" + p), env);
-      await worker.fetch(new Request("https://rpm.smechlabs.org" + p), env);
-    }
-    assert.equal(env.CACHE.store.size, 0);
-    assert.equal(origin.calls.length, 6, "every request reaches the origin");
-  } finally { origin.restore(); }
+    const s = await syncRepo(env, "rolling/x86_64");
+    assert.equal(s.published, false); assert.match(s.error, /mismatch|sha256/i);
+    assert.ok(!env.MIRROR.store.has("rolling/x86_64/repodata/repomd.xml"));
+    assert.ok(!env.MIRROR.store.has("rolling/x86_64/Packages/b/beta-2-1.noarch.rpm"), "the bad object is not stored");
+  } finally { restore(); }
 });
 
-test("404 and errors from the origin are passed on and not stored", async () => {
-  const env = { CACHE: fakeR2() }; const origin = withOrigin(() => new Response("not found", { status: 404 }));
+test("a run that is out of requests resumes on the next run and publishes at the end", async () => {
+  const env = ENV(); const restore = withOrigin(makeRepo("rolling/x86_64", PK));
   try {
-    const r = await worker.fetch(new Request(PKG), env);
-    assert.equal(r.status, 404); assert.equal(env.CACHE.store.size, 0);
-  } finally { origin.restore(); }
+    const first = await syncRepo(env, "rolling/x86_64", 4);
+    assert.equal(first.published, false); assert.match(first.error, /next run/);
+    assert.ok(!env.MIRROR.store.has("rolling/x86_64/repodata/repomd.xml"));
+    const second = await syncRepo(env, "rolling/x86_64", 45);
+    assert.equal(second.published, true); assert.equal(second.error, null);
+    assert.ok(second.skipped >= 1, "what the first run stored is not fetched again");
+  } finally { restore(); }
 });
 
-test("withdrawing a package: delete it from R2 and the origin, and it is gone", async () => {
-  const env = { CACHE: fakeR2() }; let present = true;
-  const origin = withOrigin(() => present ? rpmResponse() : new Response("gone", { status: 404 }));
+test("metadata that is not gzip is refused with a clear message; a missing repomd is an error", async () => {
+  const env = ENV(); const files = makeRepo("rolling/x86_64", PK);
+  const text = new TextDecoder().decode(files.get("rolling/x86_64/repodata/repomd.xml")).replace(/-primary\.xml\.gz/, "-primary.xml.zst");
+  files.set("rolling/x86_64/repodata/repomd.xml", new TextEncoder().encode(text));
+  files.set("rolling/x86_64/" + /href="([^"]*primary[^"]*)"/.exec(text)[1], new Uint8Array([1, 2, 3]));
+  let restore = withOrigin(files);
   try {
-    await (await worker.fetch(new Request(PKG), env)).arrayBuffer();
-    assert.equal((await worker.fetch(new Request(PKG), env)).status, 200);
-    present = false; await env.CACHE.delete("v1/rolling/x86_64/Packages/s/smechos-test-1.0-1.smech1.noarch.rpm");
-    assert.equal((await worker.fetch(new Request(PKG), env)).status, 404);
-  } finally { origin.restore(); }
+    const s = await syncRepo(env, "rolling/x86_64"); assert.equal(s.published, false);
+    assert.ok(s.error); restore();
+    restore = withOrigin(new Map());
+    assert.match((await syncRepo(ENV(), "rolling/x86_64")).error, /404/);
+  } finally { restore(); }
 });
 
-test("unknown length is served but not stored; other methods are refused", async () => {
-  const env = { CACHE: fakeR2() };
-  const origin = withOrigin(() => new Response(body, { status: 200 })); // no Content-Length
+test("syncAll runs every configured repository; the Worker has no HTTP entry point", async () => {
+  const files = new Map([...makeRepo("rolling/x86_64", PK), ...makeRepo("rolling-testing/x86_64", PK)]);
+  const env = ENV({ REPOS: "rolling/x86_64, rolling-testing/x86_64" }); const restore = withOrigin(files);
   try {
-    const r = await worker.fetch(new Request(PKG), env);
-    assert.equal(r.status, 200); assert.equal(env.CACHE.store.size, 0);
-    assert.equal((await worker.fetch(new Request(PKG, { method: "POST", body: "x" }), env)).status, 405);
-    assert.equal((await worker.fetch(new Request(PKG, { method: "PUT", body: "x" }), env)).status, 405);
-  } finally { origin.restore(); }
-  assert.ok(MAX_OBJECT > 1024 * 1024 * 1024);
+    const r = await syncAll(env);
+    assert.deepEqual(r.map((x) => x.published), [true, true]);
+    assert.equal(worker.fetch, undefined);
+    assert.equal(typeof worker.scheduled, "function");
+  } finally { restore(); }
 });

@@ -1,29 +1,37 @@
-# smechos-rpm-cache (Cloudflare Worker)
+# smechos-rpm-cache (Cloudflare Worker): fills the R2 mirror
 
-A pull-through cache for `rpm.smechlabs.org`, in its own Worker tier with its own R2 bucket (`smechos-rpm-cache`).
-It does one thing: for the immutable files of the repository (packages under `/Packages/` and hashed metadata under
-`/repodata/`) it keeps a copy in R2. A miss is fetched from the origin (Caddy + Pulp on the CX33), stored in R2 and
-served from there; a hit is served from R2 with range support. Everything else (`repomd.xml`, its signature and key,
-the public keys, the README) passes straight through, uncached.
+R2 serves the repository; this Worker only fills it. Clients read the bucket directly through its custom domain
+(`rpm.smechlabs.org`), so neither the Worker nor the origin is in the read path. The Worker runs every minute and, for
+each repository, copies what is new from the origin (`origin.rpm.smechlabs.org`: Caddy + Pulp on the CX33) into R2.
 
 ```
-client -> Cloudflare -> Worker -> R2 hit: served from the bucket
-                              -> R2 miss: origin (Caddy -> Pulp), stored in R2, then served from R2
+client ------------------------------> Cloudflare -> R2 bucket (custom domain rpm.smechlabs.org)
+origin (Caddy + Pulp) <-- Worker (cron) -- copies new metadata and packages --> R2 bucket
 ```
 
-- Only GET and HEAD. 404s and errors from the origin are passed on and never stored. An object with no known
-  length, or over 2 GiB, is served but not stored.
-- The R2 key is `v1` plus the URL path, and only paths matching a strict allowlist are ever stored.
-- **Withdrawing a package:** delete the object `v1/<path>` from the R2 bucket and remove it from the origin
-  (delete the old Pulp publications). Nothing else keeps it.
-- Why not only Cloudflare's own cache rules: the Free plan cannot invalidate on demand or hold objects for long, and
-  serving large non-HTML content from the plain CDN is what its terms restrict; R2 + Workers is the sanctioned way.
+## What a run does, per repository
+1. Fetch `repodata/repomd.xml` from the origin. If R2 already has the same file, stop (one request).
+2. Copy every metadata file it lists, then every package listed in the primary metadata, that R2 does not have.
+   Each file is checked against the sha256 in the metadata (R2 refuses a file that does not match) and its size.
+3. Only then write `repomd.xml.asc`, `repomd.xml.key` and finally `repomd.xml`. A client therefore never sees
+   metadata that points at a file the bucket lacks. A run that cannot finish (the per-run request limit, an error)
+   leaves the previous `repomd.xml` and the next run continues.
+
+## Rules and limits
+- The Worker never deletes. Withdrawing a package means deleting its object from the bucket (and the old Pulp
+  publications at the origin); garbage collection of unreferenced packages is a separate, later job.
+- Primary metadata must be gzip (the Worker cannot read zstd): set `compression_type` to `gz` on the Pulp repositories.
+- Free plan: 50 subrequests per run, so a large first fill needs the Paid plan (1000) or a one-off bulk copy with
+  rclone through R2's S3 API; every later run only copies what changed.
+- No HTTP entry point and no routes. Settings are in `wrangler.toml` (`ORIGIN`, `REPOS`, the `MIRROR` binding).
 
 ## Test
-`node --test` in this folder (Node 20 or newer): a mock R2 and a mock origin cover miss then hit, ranges, pass-through,
-404, withdrawal, unknown length and refused methods.
+`node --test` in this folder (Node 20 or newer): a mock origin with gzip metadata and a mock R2 that verifies
+checksums cover the first sync, write order, an unchanged repository, incremental syncs, a corrupt package, resuming
+after a partial run, non-gzip metadata, a missing repomd, and several repositories.
 
-## Deploy
-`wrangler.toml` binds the bucket as `CACHE` and routes `rpm.smechlabs.org/*`. To roll back, remove the route: traffic
-goes straight to the origin again. Costs: Workers Free allows 100,000 requests a day (a busy repository needs the
-Paid plan); R2 has a free tier and no egress fees.
+## Cutover (in this order, so nothing breaks)
+1. Origin hostname `origin.rpm.smechlabs.org` (proxied, same address), Caddy virtual host and an Origin certificate
+   that covers it. 2. R2 bucket `smechos-rpm-cache`, Worker deployed, first fill done and checked against the origin.
+3. Static files (README, keys) uploaded to the bucket. 4. Only then move `rpm.smechlabs.org` from the origin to the
+   bucket's custom domain. Rollback: point the record at the origin again.

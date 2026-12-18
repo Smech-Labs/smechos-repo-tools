@@ -1,105 +1,128 @@
-// smechos-rpm-cache: a pull-through cache for rpm.smechlabs.org, in its own Worker tier.
+// smechos-rpm-cache: fills an R2 bucket with the repository served by the origin (Caddy + Pulp).
 //
-// It does one thing: for the immutable files of the repository (packages and hashed metadata) it keeps a copy in
-// R2. A miss is fetched from the origin (Caddy + Pulp), stored in R2 and served from there; a hit is served from R2.
-// Everything else (repomd.xml and its signature, keys, README) passes straight through to the origin, uncached.
+// Clients never talk to this Worker. They read the bucket directly through its custom domain
+// (rpm.smechlabs.org); the origin only ever talks to this Worker. The Worker runs on a schedule and does one thing:
+// for each repository, copy what is new from the origin into R2.
 //
-// Withdrawing a package: delete its object from the R2 bucket (key = "v1" + the URL path) and remove it from the
-// origin. Nothing else caches it for longer than a request.
+// Consistency: a repository's repomd.xml is written LAST, and only when every file it refers to is in R2 and
+// verified against its checksum. So a client never sees metadata that points at a file the bucket does not have.
+// If a run cannot finish (too many files for one run, an error), the previous repomd.xml stays and the next run
+// continues where this one stopped.
 
-export const PREFIX = "v1";
-export const MAX_OBJECT = 2 * 1024 * 1024 * 1024; // 2 GiB: larger than any package we expect
+export const REPO_OBJECTS = ["repomd.xml.asc", "repomd.xml.key"]; // optional companions of repomd.xml
+const SIGNATURE_FILES = REPO_OBJECTS;
 
-// Only these paths are ever stored. Anything else is passed through. The allowlist also keeps odd paths
-// (traversal, double slashes, query tricks) out of the R2 key space.
-const SEG = "[A-Za-z0-9][A-Za-z0-9._+~-]*";
-const PACKAGE = new RegExp(`^/${SEG}/${SEG}/Packages/(?:${SEG}/)*${SEG}\\.rpm$`);
-const HASHED_METADATA = new RegExp(`^/${SEG}/${SEG}/repodata/[0-9a-f]{32,128}-${SEG}$`);
+const enc = new TextEncoder();
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 
-export function isImmutable(pathname) {
-  if (pathname.includes("//") || pathname.includes("..")) return false;
-  return PACKAGE.test(pathname) || HASHED_METADATA.test(pathname);
+export async function sha256Hex(bytes) {
+  return hex(await crypto.subtle.digest("SHA-256", bytes));
 }
 
-export function parseRange(header, size) {
-  // Single byte ranges only: "bytes=a-b", "bytes=a-", "bytes=-n". Anything else: no range (the whole object).
-  if (!header) return null;
-  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
-  if (!m || (m[1] === "" && m[2] === "")) return null;
-  if (m[1] === "") {
-    const n = Number(m[2]);
-    if (n === 0) return { invalid: true };
-    return { offset: Math.max(0, size - n), length: Math.min(n, size) };
+export function parseRepomd(xml) {
+  const out = [];
+  for (const chunk of xml.split('<data type="').slice(1)) {
+    const type = chunk.split('"')[0];
+    const block = chunk.split("</data>")[0];
+    const href = /<location[^>]*href="([^"]+)"/.exec(block)?.[1];
+    const sum = /<checksum type="(\w+)">([0-9a-fA-F]+)<\/checksum>/.exec(block);
+    if (href && sum) out.push({ type, href, algo: sum[1].toLowerCase(), checksum: sum[2].toLowerCase() });
   }
-  const start = Number(m[1]);
-  if (start >= size) return { invalid: true };
-  const end = m[2] === "" ? size - 1 : Math.min(Number(m[2]), size - 1);
-  if (end < start) return { invalid: true };
-  return { offset: start, length: end - start + 1 };
+  return out;
 }
 
-function headersFor(object, extra) {
-  const h = new Headers();
-  h.set("Content-Type", object.httpMetadata?.contentType || "application/octet-stream");
-  h.set("Cache-Control", "public, max-age=31536000, immutable");
-  h.set("Accept-Ranges", "bytes");
-  if (object.httpEtag) h.set("ETag", object.httpEtag);
-  for (const [k, v] of Object.entries(extra)) h.set(k, v);
-  return h;
+export function parsePrimary(xml) {
+  const out = [];
+  for (const block of xml.split("<package ").slice(1)) {
+    const href = /<location[^>]*href="([^"]+)"/.exec(block)?.[1];
+    const sum = /<checksum type="sha256"[^>]*>([0-9a-fA-F]{64})<\/checksum>/.exec(block)?.[1];
+    const size = Number(/<size package="(\d+)"/.exec(block)?.[1]);
+    if (href && sum) out.push({ href, sha256: sum.toLowerCase(), size: Number.isFinite(size) ? size : null });
+  }
+  return out;
 }
 
-async function serve(request, env, key, state) {
-  const head = await env.CACHE.head(key);
-  if (!head) return null;
-  const size = head.size;
-  const range = parseRange(request.headers.get("Range"), size);
-  if (range && range.invalid) {
-    return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}`, "X-Smech-Cache": state } });
-  }
-  if (request.method === "HEAD") {
-    return new Response(null, { status: 200, headers: headersFor(head, { "Content-Length": String(size), "X-Smech-Cache": state }) });
-  }
-  const object = await env.CACHE.get(key, range ? { range: { offset: range.offset, length: range.length } } : undefined);
-  if (!object) return null;
-  if (range) {
-    const h = headersFor(object, { "Content-Length": String(range.length), "Content-Range": `bytes ${range.offset}-${range.offset + range.length - 1}/${size}`, "X-Smech-Cache": state });
-    return new Response(object.body, { status: 206, headers: h });
-  }
-  return new Response(object.body, { status: 200, headers: headersFor(object, { "Content-Length": String(size), "X-Smech-Cache": state }) });
+async function gunzipText(bytes) {
+  const stream = new Response(bytes).body.pipeThrough(new DecompressionStream("gzip"));
+  return new Response(stream).text();
 }
 
-async function fetchFromOrigin(request) {
-  // A plain full GET of the same URL: a Worker's subrequest to its own zone goes to the origin, not back to the Worker.
-  return fetch(new Request(request.url, { method: "GET", headers: { Accept: request.headers.get("Accept") || "*/*" } }));
+class Budget {
+  constructor(requests) { this.left = requests; }
+  take() { if (this.left <= 0) return false; this.left -= 1; return true; }
+}
+
+async function originGet(env, path, budget) {
+  if (!budget.take()) throw new OutOfBudget();
+  return fetch(env.ORIGIN.replace(/\/$/, "") + "/" + path);
+}
+
+class OutOfBudget extends Error {}
+
+// Copy one file from the origin into R2, verifying its sha256. Skips it when it is already there.
+async function ensureFile(env, repo, path, sha256, size, budget, stats) {
+  const key = `${repo}/${path}`;
+  if (await env.MIRROR.head(key)) { stats.skipped += 1; return; }
+  const res = await originGet(env, key, budget);
+  if (res.status !== 200 || !res.body) throw new Error(`origin answered ${res.status} for ${key}`);
+  const length = Number(res.headers.get("Content-Length"));
+  if (!Number.isFinite(length) || length <= 0) throw new Error(`no Content-Length for ${key}`);
+  if (size && length !== size) throw new Error(`size mismatch for ${key}: ${length} instead of ${size}`);
+  const { readable, writable } = new FixedLengthStream(length);
+  const piping = res.body.pipeTo(writable);
+  // R2 verifies the checksum while storing and refuses the object if it does not match.
+  await env.MIRROR.put(key, readable, { sha256, httpMetadata: { contentType: res.headers.get("Content-Type") || "application/octet-stream", cacheControl: "public, max-age=31536000, immutable" } });
+  await piping;
+  stats.copied += 1;
+  stats.bytes += length;
+}
+
+export async function syncRepo(env, repo, requests = 45) {
+  const budget = new Budget(requests);
+  const stats = { repo, copied: 0, skipped: 0, bytes: 0, complete: false, published: false, error: null };
+  try {
+    const repomdRes = await originGet(env, `${repo}/repodata/repomd.xml`, budget);
+    if (repomdRes.status !== 200) throw new Error(`origin answered ${repomdRes.status} for repomd.xml`);
+    const repomdBytes = new Uint8Array(await repomdRes.arrayBuffer());
+    const repomdKey = `${repo}/repodata/repomd.xml`;
+    const current = await env.MIRROR.get(repomdKey);
+    if (current && (await sha256Hex(await current.arrayBuffer())) === (await sha256Hex(repomdBytes))) { stats.complete = true; return stats; }
+
+    const entries = parseRepomd(new TextDecoder().decode(repomdBytes));
+    const primary = entries.find((e) => e.type === "primary");
+    if (!primary) throw new Error("repomd.xml lists no primary metadata");
+    // 1. the metadata files, each verified against the checksum in repomd.xml
+    let primaryBytes = null;
+    for (const e of entries) {
+      if (e.algo !== "sha256") throw new Error(`unsupported checksum ${e.algo} for ${e.href}`);
+      await ensureFile(env, repo, e.href, e.checksum, null, budget, stats);
+      if (e === primary) primaryBytes = new Uint8Array(await (await env.MIRROR.get(`${repo}/${e.href}`)).arrayBuffer());
+    }
+    // 2. the packages the primary metadata lists
+    if (!primary.href.endsWith(".gz")) throw new Error("primary metadata is not gzip-compressed (set the repository's compression to gz)");
+    for (const p of parsePrimary(await gunzipText(primaryBytes))) await ensureFile(env, repo, p.href, p.sha256, p.size, budget, stats);
+    // 3. only now the signature and repomd.xml, last
+    for (const name of SIGNATURE_FILES) {
+      const r = await originGet(env, `${repo}/repodata/${name}`, budget);
+      if (r.status === 200) await env.MIRROR.put(`${repo}/repodata/${name}`, await r.arrayBuffer(), { httpMetadata: { cacheControl: "no-cache" } });
+    }
+    await env.MIRROR.put(repomdKey, repomdBytes, { httpMetadata: { contentType: "application/xml", cacheControl: "no-cache" } });
+    stats.complete = true; stats.published = true;
+  } catch (e) {
+    if (e instanceof OutOfBudget) stats.error = "not finished in this run; the next run continues";
+    else stats.error = String(e.message || e);
+  }
+  return stats;
+}
+
+export async function syncAll(env) {
+  const results = [];
+  for (const repo of env.REPOS.split(",").map((s) => s.trim()).filter(Boolean)) results.push(await syncRepo(env, repo));
+  return results;
 }
 
 export default {
-  async fetch(request, env) {
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      return new Response("method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
-    }
-    const url = new URL(request.url);
-    if (!isImmutable(url.pathname)) return fetch(request); // mutable or unknown: straight to the origin, never stored
-
-    const key = PREFIX + url.pathname;
-    const hit = await serve(request, env, key, "HIT");
-    if (hit) return hit;
-
-    const origin = await fetchFromOrigin(request);
-    if (origin.status !== 200 || !origin.body) return origin; // 404 and errors are passed on and never stored
-    const length = Number(origin.headers.get("Content-Length"));
-    if (!Number.isFinite(length) || length <= 0 || length > MAX_OBJECT) {
-      // Unknown or oversized: serve it without storing.
-      return new Response(origin.body, { status: 200, headers: origin.headers });
-    }
-    // Store first, then serve from R2 (no tee, so a slow client cannot make the Worker buffer a whole package).
-    const { readable, writable } = new FixedLengthStream(length);
-    const pipe = origin.body.pipeTo(writable);
-    await env.CACHE.put(key, readable, { httpMetadata: { contentType: origin.headers.get("Content-Type") || "application/octet-stream" } });
-    await pipe;
-    const fresh = await serve(request, env, key, "MISS");
-    return fresh || origin; // R2 refused or lost it: nothing sensible left to serve but an error
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(syncAll(env).then((r) => console.log(JSON.stringify(r))));
   },
 };
-
-// FixedLengthStream is provided by the Workers runtime; tests define their own.

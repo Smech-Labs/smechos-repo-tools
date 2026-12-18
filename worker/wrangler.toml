@@ -1,11 +1,16 @@
-# smechos-rpm-cache: pull-through cache Worker for rpm.smechlabs.org (see index.js).
+# smechos-rpm-cache: copies the repository from the origin into the R2 bucket that serves rpm.smechlabs.org.
+# No routes: clients never reach this Worker (they read the bucket through its custom domain).
 name = "smechos-rpm-cache"
 main = "index.js"
 compatibility_date = "2026-12-01"
 
-# Route it on the proxied hostname; the origin is Caddy + Pulp on the CX33 behind the same DNS record.
-routes = [{ pattern = "rpm.smechlabs.org/*", zone_name = "smechlabs.org" }]
+[triggers]
+crons = ["* * * * *"]   # every minute; a run that has nothing new costs one request
+
+[vars]
+ORIGIN = "https://origin.rpm.smechlabs.org"
+REPOS = "rolling/x86_64,rolling-testing/x86_64,rolling-nonfree/x86_64,rolling-testing-nonfree/x86_64"
 
 [[r2_buckets]]
-binding = "CACHE"
+binding = "MIRROR"
 bucket_name = "smechos-rpm-cache"
