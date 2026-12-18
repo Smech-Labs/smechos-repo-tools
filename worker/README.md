@@ -23,6 +23,8 @@ origin (Caddy + Pulp) <-- Worker (cron) -- copies new metadata and packages --> 
 - Primary metadata must be gzip (the Worker cannot read zstd): set `compression_type` to `gz` on the Pulp repositories.
 - Free plan: 50 subrequests per run, so a large first fill needs the Paid plan (1000) or a one-off bulk copy with
   rclone through R2's S3 API; every later run only copies what changed.
+- The origin only answers requests that carry the shared secret (`X-Origin-Token`), set as the Worker secret
+  `ORIGIN_TOKEN` with `wrangler secret put ORIGIN_TOKEN` (the value lives in `/srv/smechos-repo/origin.env` on the CX33).
 - No HTTP entry point and no routes. Settings are in `wrangler.toml` (`ORIGIN`, `REPOS`, the `MIRROR` binding).
 
 ## Test

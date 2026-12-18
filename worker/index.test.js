@@ -10,7 +10,7 @@ globalThis.FixedLengthStream = class {
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 
 // --- a tiny repository: two packages, gzip metadata, a signature
-function makeRepo(repo, packages, { corrupt } = {}) {
+function makeRepo(repo, packages, { corrupt, plainNames } = {}) {
   const files = new Map();
   const entries = packages.map((p) => {
     const bytes = new TextEncoder().encode(p.content);
@@ -19,7 +19,7 @@ function makeRepo(repo, packages, { corrupt } = {}) {
   });
   const primary = gzipSync(`<?xml version="1.0"?><metadata packages="${packages.length}">${entries.join("")}</metadata>`);
   const other = gzipSync("<otherdata/>");
-  const pName = `repodata/${sha(primary)}-primary.xml.gz`, oName = `repodata/${sha(other)}-other.xml.gz`;
+  const pName = plainNames ? "repodata/primary.xml.gz" : `repodata/${sha(primary)}-primary.xml.gz`, oName = plainNames ? "repodata/other.xml.gz" : `repodata/${sha(other)}-other.xml.gz`;
   files.set(`${repo}/${pName}`, primary); files.set(`${repo}/${oName}`, other);
   const repomd = `<repomd><revision>1</revision><data type="primary"><checksum type="sha256">${sha(primary)}</checksum><open-checksum type="sha256">0000</open-checksum><location href="${pName}"/></data><data type="other"><checksum type="sha256">${sha(other)}</checksum><location href="${oName}"/></data></repomd>`;
   files.set(`${repo}/repodata/repomd.xml`, new TextEncoder().encode(repomd));
@@ -44,14 +44,15 @@ function fakeR2() {
 
 function withOrigin(files, hits = []) {
   const original = globalThis.fetch;
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, init) => {
+    if (init?.headers?.["X-Origin-Token"] !== "secret") return new Response("forbidden", { status: 403 });
     const path = new URL(url).pathname.slice(1); hits.push(path);
     const f = files.get(path);
     return f ? new Response(f, { status: 200, headers: { "Content-Length": String(f.length), "Content-Type": "application/octet-stream" } }) : new Response("nf", { status: 404 });
   };
   return () => { globalThis.fetch = original; };
 }
-const ENV = (extra = {}) => ({ ORIGIN: "https://origin.test", REPOS: "rolling/x86_64", MIRROR: fakeR2(), ...extra });
+const ENV = (extra = {}) => ({ ORIGIN: "https://origin.test", ORIGIN_TOKEN: "secret", REPOS: "rolling/x86_64", MIRROR: fakeR2(), ...extra });
 const PK = [{ name: "alpha-1-1.noarch", content: "AAAA" }, { name: "beta-2-1.noarch", content: "BBBBBB" }];
 
 test("parsers read repomd.xml and primary.xml", () => {
@@ -142,5 +143,25 @@ test("syncAll runs every configured repository; the Worker has no HTTP entry poi
     assert.deepEqual(r.map((x) => x.published), [true, true]);
     assert.equal(worker.fetch, undefined);
     assert.equal(typeof worker.scheduled, "function");
+  } finally { restore(); }
+});
+
+test("metadata without a checksum in its name (Pulp) is copied again when the repository changes", async () => {
+  const env = ENV(); let restore = withOrigin(makeRepo("rolling/x86_64", PK, { plainNames: true }));
+  try {
+    await syncRepo(env, "rolling/x86_64"); restore();
+    const before = sha(env.MIRROR.store.get("rolling/x86_64/repodata/primary.xml.gz"));
+    restore = withOrigin(makeRepo("rolling/x86_64", [...PK, { name: "gamma-3-1.noarch", content: "CCC" }], { plainNames: true }));
+    const s = await syncRepo(env, "rolling/x86_64");
+    assert.equal(s.published, true); assert.equal(s.error, null);
+    assert.notEqual(sha(env.MIRROR.store.get("rolling/x86_64/repodata/primary.xml.gz")), before, "primary.xml.gz was refreshed, not skipped");
+    assert.ok(env.MIRROR.store.has("rolling/x86_64/Packages/g/gamma-3-1.noarch.rpm"));
+  } finally { restore(); }
+});
+
+test("the origin shared secret is sent, and a wrong one fails cleanly", async () => {
+  const restore = withOrigin(makeRepo("rolling/x86_64", PK));
+  try {
+    assert.match((await syncRepo(ENV({ ORIGIN_TOKEN: "wrong" }), "rolling/x86_64")).error, /403/);
   } finally { restore(); }
 });

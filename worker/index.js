@@ -54,15 +54,17 @@ class Budget {
 
 async function originGet(env, path, budget) {
   if (!budget.take()) throw new OutOfBudget();
-  return fetch(env.ORIGIN.replace(/\/$/, "") + "/" + path);
+  return fetch(env.ORIGIN.replace(/\/$/, "") + "/" + path, { headers: { "X-Origin-Token": env.ORIGIN_TOKEN || "" } });
 }
 
 class OutOfBudget extends Error {}
 
 // Copy one file from the origin into R2, verifying its sha256. Skips it when it is already there.
-async function ensureFile(env, repo, path, sha256, size, budget, stats) {
+// `mutable` is for files whose name does not change when their content does (Pulp's repodata/primary.xml.gz): they
+// are copied again whenever repomd.xml changed, and are not marked immutable.
+async function ensureFile(env, repo, path, sha256, size, budget, stats, mutable = false) {
   const key = `${repo}/${path}`;
-  if (await env.MIRROR.head(key)) { stats.skipped += 1; return; }
+  if (!mutable && (await env.MIRROR.head(key))) { stats.skipped += 1; return; }
   const res = await originGet(env, key, budget);
   if (res.status !== 200 || !res.body) throw new Error(`origin answered ${res.status} for ${key}`);
   const length = Number(res.headers.get("Content-Length"));
@@ -71,7 +73,7 @@ async function ensureFile(env, repo, path, sha256, size, budget, stats) {
   const { readable, writable } = new FixedLengthStream(length);
   const piping = res.body.pipeTo(writable);
   // R2 verifies the checksum while storing and refuses the object if it does not match.
-  await env.MIRROR.put(key, readable, { sha256, httpMetadata: { contentType: res.headers.get("Content-Type") || "application/octet-stream", cacheControl: "public, max-age=31536000, immutable" } });
+  await env.MIRROR.put(key, readable, { sha256, httpMetadata: { contentType: res.headers.get("Content-Type") || "application/octet-stream", cacheControl: mutable ? "no-cache" : "public, max-age=31536000, immutable" } });
   await piping;
   stats.copied += 1;
   stats.bytes += length;
@@ -95,7 +97,8 @@ export async function syncRepo(env, repo, requests = 45) {
     let primaryBytes = null;
     for (const e of entries) {
       if (e.algo !== "sha256") throw new Error(`unsupported checksum ${e.algo} for ${e.href}`);
-      await ensureFile(env, repo, e.href, e.checksum, null, budget, stats);
+      const hashedName = /(^|\/)[0-9a-f]{32,128}-/.test(e.href);
+      await ensureFile(env, repo, e.href, e.checksum, null, budget, stats, !hashedName);
       if (e === primary) primaryBytes = new Uint8Array(await (await env.MIRROR.get(`${repo}/${e.href}`)).arrayBuffer());
     }
     // 2. the packages the primary metadata lists
