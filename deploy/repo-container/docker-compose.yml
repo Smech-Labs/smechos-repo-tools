@@ -1,5 +1,6 @@
 # The repo container: the ONLY thing that talks to the Hetzner bucket. It serves the bucket read-only over
-# HTTPS on port 8443 of the CX33's IPv6 address 2a01:4f8:c014:a120::4, and Cloudflare (proxied, orange cloud)
+# HTTPS on port 443 of its own IPv6 address on the CX33 (2a01:4f8:c014:a120::6; every service there has its own
+# address), and Cloudflare (proxied, orange cloud)
 # is the only thing that talks to the container. Nothing here can write to the bucket.
 #
 # Files next to this one on the host (not in git):
@@ -24,7 +25,7 @@ services:
       - ./certs:/certs:ro
       - repo-cache:/cache
     ports:
-      - "[2a01:4f8:c014:a120::4]:8443:8443"
+      - "[2a01:4f8:c014:a120::6]:443:8443"   # host :443 -> container :8443 (the container runs unprivileged)
     read_only: true
     tmpfs:
       - /tmp:size=64m

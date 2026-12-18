@@ -1,0 +1,14 @@
+[Unit]
+Description=SmechOS repo container IPv6 address (2a01:4f8:c014:a120::6)
+After=network-online.target
+Wants=network-online.target
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/sbin/ip -6 addr replace 2a01:4f8:c014:a120::6/64 dev eth0 nodad
+ExecStop=/sbin/ip -6 addr del 2a01:4f8:c014:a120::6/64 dev eth0
+
+[Install]
+WantedBy=multi-user.target
