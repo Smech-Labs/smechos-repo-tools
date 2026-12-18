@@ -2,7 +2,7 @@
 
 R2 serves the repository; this Worker only fills it. Clients read the bucket directly through its custom domain
 (`rpm.smechlabs.org`), so neither the Worker nor the origin is in the read path. The Worker runs every minute and, for
-each repository, copies what is new from the origin (`origin.rpm.smechlabs.org`: Caddy + Pulp on the CX33) into R2.
+each repository, copies what is new from the origin (`rpm-origin.smechlabs.org`: Caddy + Pulp on the CX33) into R2.
 
 ```
 client ------------------------------> Cloudflare -> R2 bucket (custom domain rpm.smechlabs.org)
@@ -20,6 +20,8 @@ origin (Caddy + Pulp) <-- Worker (cron) -- copies new metadata and packages --> 
 ## Rules and limits
 - The Worker never deletes. Withdrawing a package means deleting its object from the bucket (and the old Pulp
   publications at the origin); garbage collection of unreferenced packages is a separate, later job.
+- (Name note: the origin is one label deep because Cloudflare's free edge certificate covers only `*.smechlabs.org`,
+  not two-level names.)
 - Primary metadata must be gzip (the Worker cannot read zstd): set `compression_type` to `gz` on the Pulp repositories.
 - Free plan: 50 subrequests per run, so a large first fill needs the Paid plan (1000) or a one-off bulk copy with
   rclone through R2's S3 API; every later run only copies what changed.
@@ -33,7 +35,7 @@ checksums cover the first sync, write order, an unchanged repository, incrementa
 after a partial run, non-gzip metadata, a missing repomd, and several repositories.
 
 ## Cutover (in this order, so nothing breaks)
-1. Origin hostname `origin.rpm.smechlabs.org` (proxied, same address), Caddy virtual host and an Origin certificate
+1. Origin hostname `rpm-origin.smechlabs.org` (proxied, same address), Caddy virtual host and an Origin certificate
    that covers it. 2. R2 bucket `smechos-rpm-cache`, Worker deployed, first fill done and checked against the origin.
 3. Static files (README, keys) uploaded to the bucket. 4. Only then move `rpm.smechlabs.org` from the origin to the
    bucket's custom domain. Rollback: point the record at the origin again.
