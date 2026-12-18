@@ -10,7 +10,7 @@ set -euo pipefail
 
 SITE=${SMECHOS_REPO_SITE:-$PWD/site}
 STATE=${SMECHOS_REPO_STATE:-$PWD/state}
-BRANCHES="rolling-testing rolling rolling-testing-nonfree rolling-nonfree"
+BRANCHES="rolling-testing rolling"
 
 die() { echo "smechos-repo: $*" >&2; exit 1; }
 valid_branch() { local b; for b in $BRANCHES; do [ "$b" = "$1" ] && return 0; done; return 1; }

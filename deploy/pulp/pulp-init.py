@@ -31,7 +31,7 @@ def wait(task_href):
     sys.exit("task timed out: " + task_href)
 
 
-BRANCHES = ["rolling", "rolling-testing", "rolling-nonfree", "rolling-testing-nonfree"]
+BRANCHES = ["rolling", "rolling-testing"]
 ARCH = "x86_64"
 for b in BRANCHES:
     name = "%s-%s" % (b, ARCH)

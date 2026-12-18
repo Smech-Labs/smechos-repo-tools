@@ -19,8 +19,6 @@ Object storage has no hardlinks or symlinks, so packages are stored once and eve
 pool/<letter>/<name>/<file>.rpm          every package, once
 rolling-testing/<arch>/repodata/         metadata of a branch; locations are ../../pool/...
 rolling/<arch>/repodata/
-rolling-testing-nonfree/<arch>/repodata/
-rolling-nonfree/<arch>/repodata/
 snapshots/<label>/<branch>/<arch>/...    metadata only
 ```
 

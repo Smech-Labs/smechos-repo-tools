@@ -14,8 +14,7 @@ client -> Cloudflare (orange cloud, caches) -> Caddy (TLS; only /<branch>/<arch>
   container network and from the server itself (`/pulp/*` is a 404 at the front).
 - Pulp is the only reader and writer of the bucket (its S3 storage backend, `REDIRECT_TO_OBJECT_STORAGE = False`, so
   clients never touch the bucket). The bucket can be private.
-- Repositories: `rolling-x86_64`, `rolling-testing-x86_64`, `rolling-nonfree-x86_64`,
-  `rolling-testing-nonfree-x86_64`, each autopublished and served at `/<branch>/x86_64/`. Metadata is signed by the
+- Repositories: `rolling-x86_64` and `rolling-testing-x86_64` (no nonfree repositories), each autopublished and served at `/<branch>/x86_64/`. Metadata is signed by the
   signing service `smechos-metadata` (dev key for now). Promotion is `modify` with `add_content_units`: the same
   content unit, so `rolling` carries the bytes that `rolling-testing` carried.
 

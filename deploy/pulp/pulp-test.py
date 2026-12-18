@@ -43,7 +43,7 @@ def repo(name):
 ss = req("GET", "/pulp/api/v3/signing-services/?name=smechos-metadata")["results"]
 if not ss:
     sys.exit("signing service smechos-metadata is missing")
-for b in ("rolling", "rolling-testing", "rolling-nonfree", "rolling-testing-nonfree"):
+for b in ("rolling", "rolling-testing"):
     r = repo(b + "-x86_64")
     if r.get("metadata_signing_service") != ss[0]["pulp_href"]:
         wait(req("PATCH", r["pulp_href"], {"metadata_signing_service": ss[0]["pulp_href"]})["task"])
