@@ -1,0 +1,6 @@
+{
+  "name": "smechos-rpm-cache",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test" }
+}

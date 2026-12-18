@@ -1,0 +1,11 @@
+# smechos-rpm-cache: pull-through cache Worker for rpm.smechlabs.org (see index.js).
+name = "smechos-rpm-cache"
+main = "index.js"
+compatibility_date = "2026-12-01"
+
+# Route it on the proxied hostname; the origin is Caddy + Pulp on the CX33 behind the same DNS record.
+routes = [{ pattern = "rpm.smechlabs.org/*", zone_name = "smechlabs.org" }]
+
+[[r2_buckets]]
+binding = "CACHE"
+bucket_name = "smechos-rpm-cache"
