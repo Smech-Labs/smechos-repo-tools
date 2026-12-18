@@ -52,3 +52,8 @@ gnupg2 and sudo.
 `smechos-repo` builds and publishes a repository by itself (pool layout, branches, snapshots). The live
 `rpm.smechlabs.org` is currently served by Pulp instead (see `deploy/pulp/`), which does the same jobs as an
 RPM repository manager. When Bodhi and the mirror network replace Pulp for end users, this tool stays thin or goes.
+
+## Status of this tool
+`smechos-repo` builds and publishes a repository by itself (pool layout, branches, snapshots). The live
+`rpm.smechlabs.org` is currently served by Pulp instead (see `deploy/pulp/`), which does the same jobs as an RPM
+repository manager. When Bodhi and the mirror network replace Pulp for end users, this tool stays thin or goes.
