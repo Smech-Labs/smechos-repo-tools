@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs inside Copr's "custom" source build. Makes an SRPM from a SmechOS recipe directory:
 # clones the recipe repo, downloads the source archives from Fedora's lookaside cache and
-# verifies them against the hashes in the recipe's `sources` file, then runs rpmbuild -bs.
+# verifies them against the hashes in the recipe's `sources` file, then leaves the spec and sources in the result directory for Copr to turn into an SRPM.
 # Variables are substituted by copr/submit.sh before upload: @REPO@ @BRANCH@ @PKG@ @LOOKASIDE_NAME@
 set -euo pipefail
 OUT="$PWD/out"; mkdir -p "$OUT"
@@ -21,5 +21,7 @@ if [ -f sources ]; then
     echo "$h  $f" | $sum -c --quiet -
   done < sources
 fi
-rpmbuild -bs --define "_sourcedir $D" --define "_srcrpmdir $OUT" --define "_specdir $D" *.spec
+# Copr builds the SRPM itself from a spec and its sources found in the result directory.
+cp -a "$D"/. "$OUT"/
+rm -rf "$OUT/.git"
 ls -l "$OUT"
