@@ -60,8 +60,9 @@ def gate(owner, proj, build_id, pkg):
     if st != "succeeded":
         log("gate: test build", st, "- stopping"); sys.exit(3)
     url = ("https://download.copr.fedorainfracloud.org/results/%s/%s/fedora-rawhide-x86_64/%08d-%s/" % (owner, proj, build_id, pkg))
-    page = urllib.request.urlopen(url).read().decode()
-    if ".smech1." not in page:
+    import gzip
+    page = gzip.decompress(urllib.request.urlopen(url + "builder-live.log.gz").read()).decode(errors="replace")
+    if ".smech1.x86_64.rpm" not in page:
         log("gate: no .smech1 in", url, "- stopping"); sys.exit(4)
     log("gate: ok, dist tag is .smech1")
 
