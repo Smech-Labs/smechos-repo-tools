@@ -117,8 +117,9 @@ cmd_sync() { # [--apply] <rclone-remote:path>
   # Order matters: packages first, metadata files next, repomd.xml and its signature last, so that a client
   # never sees metadata that refers to files that are not there yet. Nothing is ever deleted here.
   rclone copy $dry --immutable "$SITE/pool" "$remote/pool"
-  rclone copy $dry --exclude 'repomd.xml*' --include '**/repodata/*' --exclude '*' "$SITE" "$remote" 2>/dev/null || true
-  rclone copy $dry --include '**/repodata/repomd.xml' --include '**/repodata/repomd.xml.asc' --exclude '*' "$SITE" "$remote"
+  # Ordered --filter rules (the first matching rule wins), not --include/--exclude, whose order is undefined.
+  rclone copy $dry --filter '- repomd.xml*' --filter '+ **/repodata/*' --filter '- *' "$SITE" "$remote"
+  rclone copy $dry --filter '+ **/repodata/repomd.xml' --filter '+ **/repodata/repomd.xml.asc' --filter '- *' "$SITE" "$remote"
 }
 
 usage() { cat <<USAGE
