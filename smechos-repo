@@ -111,7 +111,7 @@ cmd_list() { need_branch "$1"; local l; l=$(list_file "$1" "$2"); [ -f "$l" ] ||
 cmd_sync() { # [--apply] <rclone-remote:path>
   local dry=--dry-run
   [ "${1:-}" = "--apply" ] && { dry=; shift; }
-  local remote=${1:?sync to which rclone remote? e.g. hetzner:rpm.smechlabs.org}
+  local remote=${1:?sync to which rclone remote? e.g. hetzner:smechos-rpm-storage}
   command -v rclone >/dev/null || die "rclone is not installed"
   [ -z "$dry" ] || echo "dry run: nothing is uploaded (use --apply)"
   # Order matters: packages first, metadata files next, repomd.xml and its signature last, so that a client

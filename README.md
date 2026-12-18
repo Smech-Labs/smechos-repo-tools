@@ -8,7 +8,7 @@ smechos-repo add rolling-testing x86_64 *.rpm        # signed packages in, metad
 smechos-repo promote rolling-testing rolling x86_64 kate plasma-desktop
 smechos-repo snapshot rolling x86_64 20261218        # immutable metadata snapshot for rollback
 smechos-repo list rolling x86_64
-smechos-repo sync hetzner:rpm.smechlabs.org          # dry run; add --apply to upload
+smechos-repo sync hetzner:smechos-rpm-storage          # dry run; add --apply to upload
 ```
 
 ## Layout
