@@ -1,0 +1,40 @@
+# Pulp (RPM repository manager) with Caddy in front. Pulp has NO published ports: only Caddy is reachable, on the
+# CX33's own IPv6 address for this service (2a01:4f8:c014:a120::6), and Cloudflare (proxied) is the only client of
+# Caddy. Pulp is the only thing that talks to the Hetzner bucket (its S3 storage backend).
+#
+# On the host, next to this file (not in git): pulp/settings/settings.py (S3 key and secret key, generated at
+# deploy time), certs/origin.pem and certs/origin.key (Cloudflare Origin CA), pulp-admin-password (mode 600).
+services:
+  pulp:
+    image: docker.io/pulp/pulp:latest
+    container_name: smechos-pulp
+    restart: unless-stopped
+    volumes:
+      - ./pulp/settings:/etc/pulp
+      - ./pulp/pgsql:/var/lib/pgsql
+      - ./pulp/storage:/var/lib/pulp
+    mem_limit: 2500m
+    pids_limit: 1024
+    # Docker's resolver tries the host's IPv6 nameservers first and cannot reach them from an IPv4-only network
+    # (SERVFAIL for every external name, including the S3 endpoint); Hetzner's IPv4 resolvers work.
+    dns:
+      - 185.12.64.2
+      - 185.12.64.1
+  caddy:
+    image: caddy:2-alpine
+    container_name: smechos-front
+    restart: unless-stopped
+    depends_on: [pulp]
+    ports:
+      - "[2a01:4f8:c014:a120::6]:443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs:/certs:ro
+      - ./static:/srv/static:ro
+    mem_limit: 128m
+    dns:
+      - 185.12.64.2
+      - 185.12.64.1
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]

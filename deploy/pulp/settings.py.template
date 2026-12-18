@@ -1,0 +1,23 @@
+# Generated at deploy time on the server; the real file holds the S3 credentials and is never committed.
+SECRET_KEY = "@SECRET_KEY@"
+CONTENT_ORIGIN = "https://rpm.smechlabs.org"
+MEDIA_ROOT = ""
+STORAGES = {
+    "default": {
+        "BACKEND": "storages.backends.s3boto3.S3Boto3Storage",
+        "OPTIONS": {
+            "access_key": "@ACCESS_KEY@",
+            "secret_key": "@SECRET_KEY_S3@",
+            "bucket_name": "smechos-rpm-storage",
+            "endpoint_url": "https://fsn1.your-objectstorage.com",
+            "region_name": "fsn1",
+            "signature_version": "s3v4",
+            "addressing_style": "path",
+            "default_acl": "private",
+            "location": "pulp",
+        },
+    },
+    "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+}
+# Serve content through the container, so clients never talk to the bucket (Cloudflare proxies only the container).
+REDIRECT_TO_OBJECT_STORAGE = False

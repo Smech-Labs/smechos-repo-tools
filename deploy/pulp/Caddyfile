@@ -1,0 +1,30 @@
+{
+	auto_https off
+}
+
+rpm.smechlabs.org:443 {
+	tls /certs/origin.pem /certs/origin.key
+
+	# The Pulp API and admin are NOT public: they are reachable only from the server itself.
+	handle /pulp/* {
+		respond "not found" 404
+	}
+
+	# Small static files (README, public keys).
+	handle /keys/* {
+		root * /srv/static
+		file_server
+	}
+	handle /README.txt {
+		root * /srv/static
+		file_server
+	}
+
+	# Everything else is repository content: /rolling/x86_64/... is served by Pulp's content app.
+	handle {
+		rewrite * /pulp/content{path}
+		reverse_proxy pulp:80
+	}
+
+	header -Server
+}

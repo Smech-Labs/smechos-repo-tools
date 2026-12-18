@@ -8,7 +8,7 @@ smechos-repo add rolling-testing x86_64 *.rpm        # signed packages in, metad
 smechos-repo promote rolling-testing rolling x86_64 kate plasma-desktop
 smechos-repo snapshot rolling x86_64 20261218        # immutable metadata snapshot for rollback
 smechos-repo list rolling x86_64
-smechos-repo sync hetzner:smechos-rpm-storage          # dry run; add --apply to upload
+smechos-repo sync hetzner:smechos-rpm-storage          # dry run; add --apply to upload (standalone mode)
 ```
 
 ## Layout
@@ -47,3 +47,8 @@ builder (an rclone remote), never in this repository. The tool needs no network 
 `tests/e2e.sh <path-to-spk>` builds signed toy packages, publishes them through the branches, promotes, snapshots,
 and installs from the result with spk into a throwaway root (22 checks). Needs rpm-build, rpm-sign, createrepo_c,
 gnupg2 and sudo.
+
+## Status of this tool
+`smechos-repo` builds and publishes a repository by itself (pool layout, branches, snapshots). The live
+`rpm.smechlabs.org` is currently served by Pulp instead (see `deploy/pulp/`), which does the same jobs as an
+RPM repository manager. When Bodhi and the mirror network replace Pulp for end users, this tool stays thin or goes.
