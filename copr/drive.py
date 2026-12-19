@@ -80,9 +80,14 @@ def main():
         cutoff = int(os.environ.get("REBUILD_BEFORE", "0"))
         have = {b["source_package"]["name"] for b in project_builds(owner, proj)
                 if b["state"] == "succeeded" and b.get("source_package") and b["id"] >= cutoff}
-        todo = [p for p in waves[n] if p not in have]
-        log("wave", n, "packages", len(waves[n]), "to build", len(todo))
-        ids = {}
+        # Builds already in flight (an earlier run of the driver submitted them) are waited for, not submitted again.
+        ACTIVE = ("pending", "starting", "running", "importing", "waiting", "forked")
+        inflight = {b["id"]: b["source_package"]["name"] for b in project_builds(owner, proj)
+                    if b["state"] in ACTIVE and b.get("source_package") and b["source_package"]["name"] in waves[n]}
+        busy = set(inflight.values())
+        todo = [p for p in waves[n] if p not in have and p not in busy]
+        log("wave", n, "packages", len(waves[n]), "to build", len(todo), "already running", len(inflight))
+        ids = dict(inflight)
         for p in todo:
             b = submit(p, project)
             if b: ids[b] = p
