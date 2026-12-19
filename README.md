@@ -19,7 +19,7 @@ with mixed versions. Rawhide never sits still, so the quiet point is made with a
 ```
 smechos-repo window open <arch>      pause intake into rolling-testing (promotion into rolling continues)
 smechos-repo window status <arch>    what is still in flight, and the deadline (SMECHOS_REPO_WINDOW_HOURS, default 12)
-smechos-repo window close <arch>     snapshot both branches into snappy/<date>/ if nothing is in flight; refused otherwise
+smechos-repo window close <arch>     snapshot rolling (only rolling) into snappy/<date>/ if nothing is in flight; refused otherwise
 smechos-repo window abort <arch>     close the window without a snapshot
 ```
 
@@ -34,7 +34,7 @@ Object storage has no hardlinks or symlinks, so packages are stored once and eve
 pool/<letter>/<name>/<file>.rpm          every package, once
 rolling-testing/<arch>/repodata/         metadata of a branch; locations are ../../pool/...
 rolling/<arch>/repodata/
-snappy/<label>/<branch>/<arch>/...       immutable snapshots, metadata only
+snappy/<label>/<arch>/...                immutable snapshots of rolling (only rolling), metadata only
 ```
 
 A branch is a list of packages (like a Koji tag). Promotion edits lists, so `rolling` carries exactly the bytes

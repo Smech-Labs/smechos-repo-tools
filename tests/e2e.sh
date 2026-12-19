@@ -80,7 +80,7 @@ check "spk upgrade picks up 1.1" "$W/spk-wrap" -y upgrade
 check "libfoo is now 1.1" rpm --root "$SPK_ROOT" -q libfoo-1.1
 
 echo "== snapshot (rollback)"
-conf "$SMECHOS_REPO_SITE/snappy/20261218/rolling/\$basearch" "$W/repos-snap"
+conf "$SMECHOS_REPO_SITE/snappy/20261218/\$basearch" "$W/repos-snap"
 mkdir -p "$W/root2"; rpm --root "$W/root2" --initdb 2>/dev/null
 check "installing from the snapshot gives the old libfoo" env SPK_REPO_DIR="$W/repos-snap" SPK_ROOT="$W/root2" SPK_CACHE_DIR="$W/cache2" "$W/spk-wrap" -y install app
 check "the snapshot's libfoo is 1.0" rpm --root "$W/root2" -q libfoo-1.0
@@ -95,10 +95,11 @@ refuse "the window cannot close while a package is in flight" "$REPO" window clo
 refuse "so no snapshot exists yet" test -e "$SMECHOS_REPO_SITE/snappy/20261219"
 check "libbar graduates to rolling (promotion continues in the window)" "$REPO" promote rolling-testing rolling "$ARCH" libbar
 check "nothing is in flight now" bash -c "'$REPO' window status '$ARCH' | grep -q 'nothing, a snapshot can be taken'"
-check "the window closes with a snapshot of both branches" env SMECHOS_REPO_SNAPSHOT_LABEL=20261219 "$REPO" window close "$ARCH"
-check "snapshot of rolling exists" test -f "$SMECHOS_REPO_SITE/snappy/20261219/rolling/$ARCH/repodata/repomd.xml.asc"
-check "snapshot of rolling-testing exists" test -f "$SMECHOS_REPO_SITE/snappy/20261219/rolling-testing/$ARCH/repodata/repomd.xml.asc"
-refuse "no partial snapshot is left behind" bash -c "ls -d '$SMECHOS_REPO_SITE'/snappy/*/*/*.partial"
+check "the window closes with a snapshot" env SMECHOS_REPO_SNAPSHOT_LABEL=20261219 "$REPO" window close "$ARCH"
+check "the snapshot of rolling exists, signed" test -f "$SMECHOS_REPO_SITE/snappy/20261219/$ARCH/repodata/repomd.xml.asc"
+refuse "rolling-testing is never snapshotted" bash -c "ls -d '$SMECHOS_REPO_SITE'/snappy/*/rolling-testing"
+refuse "the snapshot command refuses rolling-testing" "$REPO" snapshot rolling-testing "$ARCH" 20261221
+refuse "no partial snapshot is left behind" bash -c "ls -d '$SMECHOS_REPO_SITE'/snappy/*.partial '$SMECHOS_REPO_SITE'/snappy/*/*.partial"
 refuse "there is no window to close any more" "$REPO" window close "$ARCH"
 check "intake resumes after the window" "$REPO" add rolling-testing "$ARCH" "$W"/libbaz-1.0-*.rpm
 check "an expired window takes no snapshot" bash -c "SMECHOS_REPO_WINDOW_HOURS=0 '$REPO' window open '$ARCH' >/dev/null; ! SMECHOS_REPO_SNAPSHOT_LABEL=20261220 '$REPO' window close '$ARCH'"
