@@ -21,6 +21,22 @@ if [ -f sources ]; then
     echo "$h  $f" | $sum -c --quiet -
   done < sources
 fi
+# rpmautospec builds the changelog from git history, which this repository does not carry (one commit per import).
+# Without it, %autochangelog expands to a placeholder entry ("John Doe <packager@example.com> ... local build"), and a
+# spec that has %autochangelog but no %changelog line (authselect, libvorbis) does not parse. Write an honest entry.
+for spec in "$D"/*.spec; do
+  if grep -q '^%autochangelog' "$spec"; then
+    commit=$(sed -n 's/^commit: //p' "$D/FEDORA-COMMIT" 2>/dev/null | head -1)
+    entry="* $(LC_ALL=C date -u +'%a %b %d %Y') SmechOS Rebuild <smech@smech.xyz> - %{?epoch:%{epoch}:}%{version}-%{release}
+- Rebuilt by SmechOS from Fedora's dist-git${commit:+ commit $commit}; rpmautospec history is not carried into this repository."
+    if grep -q '^%changelog' "$spec"; then
+      awk -v e="$entry" '/^%autochangelog/ {print e; next} {print}' "$spec" > "$spec.new"
+    else
+      awk -v e="$entry" '/^%autochangelog/ {print "%changelog"; print e; next} {print}' "$spec" > "$spec.new"
+    fi
+    mv "$spec.new" "$spec"
+  fi
+done
 # Copr builds the SRPM itself from a spec and its sources found in the result directory.
 cp -a "$D"/. "$OUT"/
 rm -rf "$OUT/.git"
