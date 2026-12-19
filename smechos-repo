@@ -120,8 +120,9 @@ cmd_snapshot() { # rolling <arch> <label>
 # `window close` takes the snapshot of rolling (only rolling is snapshotted) if nothing is in flight any more. A window has a deadline;
 # when it passes, or if `window abort` is used, no snapshot is made and intake resumes. A snapshot counts only
 # once the window completed.
-WINDOW_HOURS=${SMECHOS_REPO_WINDOW_HOURS:-12}
+WINDOW_HOURS=${SMECHOS_REPO_WINDOW_HOURS:-24}   # a window opened by hand; the scheduled one is the whole UTC day
 window_file() { echo "$STATE/window.$1"; }
+today() { echo "${SMECHOS_REPO_TODAY:-$(date -u +%Y%m%d)}"; }   # YYYYMMDD in UTC (SMECHOS_REPO_TODAY pins it, for tests)
 
 # 0 when a window is open and has not expired; an expired one is cleared (and reported) here.
 window_active() {
@@ -149,8 +150,9 @@ cmd_window() { # open|status|close|abort <arch>
   case "$verb" in
     open)
       ! window_active "$arch" || die "a snapshot window for $arch is already open"
-      printf 'opened=%s\ndeadline=%s\n' "$(date -u +%s)" "$(( $(date -u +%s) + WINDOW_HOURS * 3600 ))" > "$f"
-      echo "snapshot window for $arch is open for $WINDOW_HOURS hours: intake into rolling-testing is paused"
+      local deadline=${SMECHOS_REPO_WINDOW_DEADLINE:-$(( $(date -u +%s) + WINDOW_HOURS * 3600 ))}
+      printf 'opened=%s\ndeadline=%s\n' "$(date -u +%s)" "$deadline" > "$f"
+      echo "snapshot window for $arch is open until $(date -u -d "@$deadline" '+%Y-%m-%d %H:%M UTC'): intake into rolling-testing is paused"
       local n; n=$(in_flight "$arch" | wc -l); echo "$n package(s) in flight; promote them to rolling, then: smechos-repo window close $arch" ;;
     status)
       if window_active "$arch"; then
@@ -165,12 +167,48 @@ cmd_window() { # open|status|close|abort <arch>
         echo "$fl" | sed 's/^/  not graduated: /' >&2
         die "$(echo "$fl" | wc -l) package(s) have not graduated to rolling: no snapshot, the window stays open"
       fi
-      local label=${SMECHOS_REPO_SNAPSHOT_LABEL:-$(date -u +%Y%m%d)}
+      local label=${SMECHOS_REPO_SNAPSHOT_LABEL:-$(today)}
       cmd_snapshot rolling "$arch" "$label"
+      touch "$STATE/snapshot-done.$(today | cut -c1-6).$arch"   # this month's snapshot is taken (auto stops)
       rm -f "$f"; echo "snapshot $label complete: intake into rolling-testing resumes" ;;
     abort) rm -f "$f"; echo "window for $arch closed without a snapshot: intake resumes" ;;
     *) die "window open|status|close|abort <arch>" ;;
   esac
+}
+
+# --- The default schedule (Smech, 2026-12-19) ---------------------------------------------------------------------
+# The default is one snapshot a month, on a random day. The day (1 to 28, so every month has it) is drawn once at the
+# start of the month and recorded in the state directory, so it stays the same however often this runs. On that day
+# rolling-testing stops taking in packages for the window, which is the whole UTC day: 24 hours starting at midnight
+# (Smech, 2026-12-19). The snapshot is taken as soon as everything has graduated. Run `smechos-repo auto <arch>` from a
+# timer that starts at 00:00 UTC and repeats hourly: it does nothing until the day, opens the window once per day (it
+# ends at the next midnight), tries to close it on every run, and stops for the month when the snapshot is taken. A
+# window that runs out without a snapshot is tried again the next day, again for a whole day (a retry is added here:
+# Smech set the monthly day and the window, not what happens when a window runs out). SMECHOS_REPO_SNAPSHOT_DAY pins the day.
+schedule_day() { # <YYYYMM>
+  if [ -n "${SMECHOS_REPO_SNAPSHOT_DAY:-}" ]; then echo "$((10#$SMECHOS_REPO_SNAPSHOT_DAY))"; return; fi
+  local f="$STATE/schedule.$1"
+  [ -f "$f" ] || { mkdir -p "$STATE"; shuf -i 1-28 -n 1 > "$f"; }
+  cat "$f"
+}
+
+cmd_auto() { # <arch>
+  local arch=$1 t m d sched; t=$(today); m=${t:0:6}; d=$((10#${t:6:2})); sched=$(schedule_day "$m"); mkdir -p "$STATE"
+  [ ! -f "$STATE/snapshot-done.$m.$arch" ] || { echo "the snapshot for $m is already taken"; return 0; }
+  if ! window_active "$arch"; then
+    if [ "$d" -lt "$sched" ]; then echo "next snapshot window: day $sched of $m (today is day $d)"; return 0; fi
+    if [ "$(cat "$STATE/auto-opened.$arch" 2>/dev/null)" = "$t" ]; then echo "a window was already tried today; the next try is tomorrow"; return 0; fi
+    # the window ends at the next UTC midnight: 24 hours counted from 00:00 of this day
+    local end=$(( $(date -u -d "${t:0:4}-${t:4:2}-${t:6:2} 00:00:00" +%s) + 86400 ))
+    SMECHOS_REPO_WINDOW_DEADLINE=$end cmd_window open "$arch"; echo "$t" > "$STATE/auto-opened.$arch"
+  fi
+  # die exits the shell, so close runs in a subshell: a refusal here only means "not yet"
+  ( cmd_window close "$arch" ) || echo "the window stays open; the next run tries again"
+}
+
+cmd_schedule() { # <arch>: when is this month's window?
+  local t m; t=$(today); m=${t:0:6}
+  echo "this month ($m): window on day $(schedule_day "$m"), $WINDOW_HOURS hours; $( [ -f "$STATE/snapshot-done.$m.$1" ] && echo 'snapshot taken' || echo 'snapshot not taken yet')"
 }
 
 cmd_list() { need_branch "$1"; local l; l=$(list_file "$1" "$2"); [ -f "$l" ] || die "no such branch list"; cut -f2-4 "$l" | sort | awk -F'\t' '{printf "%s-%s.%s\n", $1, $3, $2}'; }
@@ -195,7 +233,10 @@ smechos-repo promote <from> <to> <arch> <name>...   move packages between branch
 smechos-repo regen <branch> <arch>                  regenerate and re-sign a branch's metadata
 smechos-repo snapshot rolling <arch> <label>        immutable snapshot of rolling (only rolling) into snappy/ (the window uses this)
 smechos-repo window open|status|close|abort <arch>  the snapshot window: pause intake, let everything graduate, snapshot
-                                                    rolling (only when nothing is in flight); SMECHOS_REPO_WINDOW_HOURS (12)
+                                                    rolling (only when nothing is in flight); SMECHOS_REPO_WINDOW_HOURS (24)
+smechos-repo auto <arch>                            the default schedule: one snapshot a month on a random day; that whole UTC day
+                                                    (00:00 to 24:00) rolling-testing takes no packages. Run it hourly from a timer.
+smechos-repo schedule <arch>                        this month's day and whether the snapshot is taken
 smechos-repo list <branch> <arch>                   packages in a branch
 smechos-repo sync [--apply] <rclone-remote:path>    upload (dry run unless --apply)
 Branches: $BRANCHES
@@ -209,6 +250,8 @@ case "${1:-}" in
   regen) shift; [ $# -eq 2 ] || die "usage: regen <branch> <arch>"; cmd_regen "$@" ;;
   snapshot) shift; [ $# -eq 3 ] || die "usage: snapshot rolling <arch> <label>"; cmd_snapshot "$@" ;;
   window) shift; cmd_window "$@" ;;
+  auto) shift; [ $# -eq 1 ] || die "usage: auto <arch>"; cmd_auto "$@" ;;
+  schedule) shift; [ $# -eq 1 ] || die "usage: schedule <arch>"; cmd_schedule "$@" ;;
   list) shift; [ $# -eq 2 ] || die "usage: list <branch> <arch>"; cmd_list "$@" ;;
   sync) shift; cmd_sync "$@" ;;
   -h|--help|help|"") usage ;;

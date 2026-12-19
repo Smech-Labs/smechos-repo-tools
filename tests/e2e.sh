@@ -107,6 +107,22 @@ refuse "and there is no snapshot for it" test -e "$SMECHOS_REPO_SITE/snappy/2026
 check "intake works after the expired window" "$REPO" add rolling-testing "$ARCH" "$W"/libbaz-1.0-*.rpm
 check "an aborted window takes no snapshot either" bash -c "'$REPO' window open '$ARCH' >/dev/null && '$REPO' window abort '$ARCH' >/dev/null"
 
+echo "== the default schedule: a random day once a month, the whole UTC day"
+AUTO() { env SMECHOS_REPO_TODAY=$1 SMECHOS_REPO_SNAPSHOT_DAY=15 "$REPO" auto "$ARCH"; }
+check "before the day, auto only says when the window is" bash -c "$(declare -f AUTO); REPO='$REPO'; ARCH='$ARCH'; AUTO 20991210 | grep -q 'day 15 of 209912'"
+check "and takes no intake away" "$REPO" add rolling-testing "$ARCH" "$W"/libbaz-1.0-*.rpm
+check "on the day auto opens the window, but libbaz is in flight" bash -c "$(declare -f AUTO); REPO='$REPO'; ARCH='$ARCH'; AUTO 20991215 | grep -q 'stays open'"
+check "the window ends at the next midnight UTC" bash -c "'$REPO' window status '$ARCH' | grep -q 'deadline 2099-12-16 00:00 UTC'"
+refuse "intake is paused for the day" "$REPO" add rolling-testing "$ARCH" "$W"/libbaz-1.0-*.rpm
+refuse "no snapshot while libbaz is in flight" test -e "$SMECHOS_REPO_SITE/snappy/20991215"
+check "libbaz graduates" "$REPO" promote rolling-testing rolling "$ARCH" libbaz
+check "the next auto run takes the snapshot" bash -c "$(declare -f AUTO); REPO='$REPO'; ARCH='$ARCH'; AUTO 20991215 | grep -q 'complete'"
+check "the snapshot is dated that day" test -f "$SMECHOS_REPO_SITE/snappy/20991215/$ARCH/repodata/repomd.xml.asc"
+check "intake resumes" "$REPO" add rolling-testing "$ARCH" "$W"/libbaz-1.0-*.rpm
+check "one snapshot a month: auto does nothing more" bash -c "$(declare -f AUTO); REPO='$REPO'; ARCH='$ARCH'; AUTO 20991220 | grep -q 'already taken'"
+check "schedule shows the day and that it is taken" bash -c "env SMECHOS_REPO_TODAY=20991220 SMECHOS_REPO_SNAPSHOT_DAY=15 '$REPO' schedule '$ARCH' | grep -q 'day 15.*snapshot taken'"
+check "without a pinned day the day is drawn once, 1 to 28, and kept" bash -c "a=\$(env SMECHOS_REPO_TODAY=20990110 '$REPO' schedule '$ARCH'); b=\$(env SMECHOS_REPO_TODAY=20990120 '$REPO' schedule '$ARCH'); [ \"\$a\" = \"\$b\" ] && echo \"\$a\" | grep -E -q 'day ([1-9]|1[0-9]|2[0-8]),'"
+
 echo "== trust"
 cp -r "$SMECHOS_REPO_SITE" "$W/site-tampered"; sed -i 's/<revision>/<revision>9/' "$W/site-tampered/rolling/$ARCH/repodata/repomd.xml"
 conf "$W/site-tampered/rolling/\$basearch" "$W/repos-tampered"

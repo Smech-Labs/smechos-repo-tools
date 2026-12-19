@@ -18,10 +18,25 @@ with mixed versions. Rawhide never sits still, so the quiet point is made with a
 
 ```
 smechos-repo window open <arch>      pause intake into rolling-testing (promotion into rolling continues)
-smechos-repo window status <arch>    what is still in flight, and the deadline (SMECHOS_REPO_WINDOW_HOURS, default 12)
+smechos-repo window status <arch>    what is still in flight, and the deadline (SMECHOS_REPO_WINDOW_HOURS, default 24)
 smechos-repo window close <arch>     snapshot rolling (only rolling) into snappy/<date>/ if nothing is in flight; refused otherwise
 smechos-repo window abort <arch>     close the window without a snapshot
 ```
+
+### The default schedule
+
+By default a snapshot is taken **once a month, on a random day**. That whole UTC day, from 00:00 to 24:00, `rolling-testing`
+takes in no packages (the window), and the snapshot is taken as soon as everything has graduated.
+
+```
+smechos-repo auto <arch>       run from a timer that fires at 00:00 UTC and then hourly
+smechos-repo schedule <arch>   this month's day and whether the snapshot is taken
+```
+
+The day (1 to 28) is drawn once at the start of the month and kept in the state directory (`SMECHOS_REPO_SNAPSHOT_DAY`
+pins it). `auto` does nothing before that day, opens the window once per day, tries to close it on every run, and stops for
+the month once the snapshot exists. A window that ends at midnight without a snapshot is tried again the next day, for a whole
+day again. Example timer: `OnCalendar=*-*-* *:00:00 UTC` running `smechos-repo auto x86_64`.
 
 A snapshot is written beside its final place and renamed at the end, so an interrupted one leaves nothing. A window that
 passes its deadline takes no snapshot and intake resumes. `smechos-release` gets built per snapshot separately (flavor `snappy`).
