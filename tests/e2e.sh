@@ -39,8 +39,8 @@ SPEC
   rpmbuild --define "_topdir $top" -bb "$top/SPECS/$1.spec" >/dev/null 2>&1 || { echo "rpmbuild failed"; exit 2; }
   cp "$top"/RPMS/noarch/$1-$2-1.smech1.noarch.rpm "$W/"
 }
-mkrpm libfoo 1.0; mkrpm libfoo 1.1; mkrpm app 1.0 "libfoo >= 1.0"; mkrpm unsigned-pkg 1.0; mkrpm libbar 1.0; mkrpm libbaz 1.0
-rpmsign --define "_gpg_name $KEYID" --define "_gpg_path $GNUPGHOME" --addsign "$W"/libfoo-1.0-*.rpm "$W"/libfoo-1.1-*.rpm "$W"/app-1.0-*.rpm "$W"/libbar-1.0-*.rpm "$W"/libbaz-1.0-*.rpm >/dev/null 2>&1 || { echo "cannot sign"; exit 2; }
+mkrpm libfoo 1.0; mkrpm libfoo 1.1; mkrpm app 1.0 "libfoo >= 1.0"; mkrpm unsigned-pkg 1.0; mkrpm libbar 1.0; mkrpm libbaz 1.0; mkrpm libqux 1.0
+rpmsign --define "_gpg_name $KEYID" --define "_gpg_path $GNUPGHOME" --addsign "$W"/libfoo-1.0-*.rpm "$W"/libfoo-1.1-*.rpm "$W"/app-1.0-*.rpm "$W"/libbar-1.0-*.rpm "$W"/libbaz-1.0-*.rpm "$W"/libqux-1.0-*.rpm >/dev/null 2>&1 || { echo "cannot sign"; exit 2; }
 
 export SMECHOS_REPO_SITE=$W/site SMECHOS_REPO_STATE=$W/state SMECHOS_REPO_KEY=$KEYID
 
@@ -121,7 +121,25 @@ check "the snapshot is dated that day" test -f "$SMECHOS_REPO_SITE/snappy/209912
 check "intake resumes" "$REPO" add rolling-testing "$ARCH" "$W"/libbaz-1.0-*.rpm
 check "one snapshot a month: auto does nothing more" bash -c "$(declare -f AUTO); REPO='$REPO'; ARCH='$ARCH'; AUTO 20991220 | grep -q 'already taken'"
 check "schedule shows the day and that it is taken" bash -c "env SMECHOS_REPO_TODAY=20991220 SMECHOS_REPO_SNAPSHOT_DAY=15 '$REPO' schedule '$ARCH' | grep -q 'day 15.*snapshot taken'"
-check "without a pinned day the day is drawn once, 1 to 28, and kept" bash -c "a=\$(env SMECHOS_REPO_TODAY=20990110 '$REPO' schedule '$ARCH'); b=\$(env SMECHOS_REPO_TODAY=20990120 '$REPO' schedule '$ARCH'); [ \"\$a\" = \"\$b\" ] && echo \"\$a\" | grep -E -q 'day ([1-9]|1[0-9]|2[0-8]),'"
+check "without a pinned day the day is drawn once, 1 to 26, and kept" bash -c "a=\$(env SMECHOS_REPO_TODAY=20990110 '$REPO' schedule '$ARCH'); b=\$(env SMECHOS_REPO_TODAY=20990120 '$REPO' schedule '$ARCH'); [ \"\$a\" = \"\$b\" ] && echo \"\$a\" | grep -E -q 'window on day ([1-9]|1[0-9]|2[0-6]) [(]retries'"
+
+echo "== a window that runs out is done again: tomorrow and the day after, then no snapshot that month"
+AUTO2() { env SMECHOS_REPO_TODAY=$1 SMECHOS_REPO_SNAPSHOT_DAY=15 "$REPO" auto "$ARCH"; }
+DECL="$(declare -f AUTO2); REPO='$REPO'; ARCH='$ARCH'"
+check "libqux enters rolling-testing and stays in flight" "$REPO" add rolling-testing "$ARCH" "$W"/libqux-1.0-*.rpm
+check "day 15: the window opens (first try)" bash -c "$DECL; AUTO2 20991115 | grep -q 'stays open'"
+check "it ends at the next midnight" bash -c "'$REPO' window status '$ARCH' | grep -q 'deadline 2099-11-16 00:00 UTC'"
+check "midnight passes without a snapshot (the window is gone)" "$REPO" window abort "$ARCH"
+check "day 16: the window is done again (retry 1), a whole day" bash -c "$DECL; AUTO2 20991116 | grep -q 'stays open' && '$REPO' window status '$ARCH' | grep -q 'deadline 2099-11-17 00:00 UTC'"
+check "midnight passes again" "$REPO" window abort "$ARCH"
+check "day 17: and once more (retry 2)" bash -c "$DECL; AUTO2 20991117 | grep -q 'stays open' && '$REPO' window status '$ARCH' | grep -q 'deadline 2099-11-18 00:00 UTC'"
+check "midnight passes a third time" "$REPO" window abort "$ARCH"
+check "day 18: no fourth window, no snapshot this month" bash -c "$DECL; AUTO2 20991118 | grep -q 'no snapshot this month'"
+check "intake stays open for the packagers" "$REPO" add rolling-testing "$ARCH" "$W"/libqux-1.0-*.rpm
+check "no window is open" bash -c "'$REPO' window status '$ARCH' | grep -q 'window: closed'"
+refuse "and no snapshot of that month exists" bash -c "ls -d '$SMECHOS_REPO_SITE'/snappy/209911*"
+check "auto does not try again that month" bash -c "$DECL; AUTO2 20991125 | grep -q 'no snapshot this month'"
+check "schedule says the window ran out" bash -c "env SMECHOS_REPO_TODAY=20991125 SMECHOS_REPO_SNAPSHOT_DAY=15 '$REPO' schedule '$ARCH' | grep -q 'no snapshot this month'"
 
 echo "== trust"
 cp -r "$SMECHOS_REPO_SITE" "$W/site-tampered"; sed -i 's/<revision>/<revision>9/' "$W/site-tampered/rolling/$ARCH/repodata/repomd.xml"

@@ -33,10 +33,11 @@ smechos-repo auto <arch>       run from a timer that fires at 00:00 UTC and then
 smechos-repo schedule <arch>   this month's day and whether the snapshot is taken
 ```
 
-The day (1 to 28) is drawn once at the start of the month and kept in the state directory (`SMECHOS_REPO_SNAPSHOT_DAY`
+The day (1 to 26, so the two retry days stay in the same month) is drawn once at the start of the month and kept in the state directory (`SMECHOS_REPO_SNAPSHOT_DAY`
 pins it). `auto` does nothing before that day, opens the window once per day, tries to close it on every run, and stops for
-the month once the snapshot exists. A window that ends at midnight without a snapshot is tried again the next day, for a whole
-day again. Example timer: `OnCalendar=*-*-* *:00:00 UTC` running `smechos-repo auto x86_64`.
+the month once the snapshot exists. A window that ends at midnight without a snapshot is done **again**, at most twice more: tomorrow and the day after
+tomorrow, each for a whole day, for the day that was picked. After the third window there is no snapshot that month and
+intake stays open, so packagers never wait forever because the schedule had problems. Example timer: `OnCalendar=*-*-* *:00:00 UTC` running `smechos-repo auto x86_64`.
 
 A snapshot is written beside its final place and renamed at the end, so an interrupted one leaves nothing. A window that
 passes its deadline takes no snapshot and intake resumes. `smechos-release` gets built per snapshot separately (flavor `snappy`).
