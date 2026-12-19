@@ -39,8 +39,8 @@ SPEC
   rpmbuild --define "_topdir $top" -bb "$top/SPECS/$1.spec" >/dev/null 2>&1 || { echo "rpmbuild failed"; exit 2; }
   cp "$top"/RPMS/noarch/$1-$2-1.smech1.noarch.rpm "$W/"
 }
-mkrpm libfoo 1.0; mkrpm libfoo 1.1; mkrpm app 1.0 "libfoo >= 1.0"; mkrpm unsigned-pkg 1.0
-rpmsign --define "_gpg_name $KEYID" --define "_gpg_path $GNUPGHOME" --addsign "$W"/libfoo-1.0-*.rpm "$W"/libfoo-1.1-*.rpm "$W"/app-1.0-*.rpm >/dev/null 2>&1 || { echo "cannot sign"; exit 2; }
+mkrpm libfoo 1.0; mkrpm libfoo 1.1; mkrpm app 1.0 "libfoo >= 1.0"; mkrpm unsigned-pkg 1.0; mkrpm libbar 1.0; mkrpm libbaz 1.0
+rpmsign --define "_gpg_name $KEYID" --define "_gpg_path $GNUPGHOME" --addsign "$W"/libfoo-1.0-*.rpm "$W"/libfoo-1.1-*.rpm "$W"/app-1.0-*.rpm "$W"/libbar-1.0-*.rpm "$W"/libbaz-1.0-*.rpm >/dev/null 2>&1 || { echo "cannot sign"; exit 2; }
 
 export SMECHOS_REPO_SITE=$W/site SMECHOS_REPO_STATE=$W/state SMECHOS_REPO_KEY=$KEYID
 
@@ -63,12 +63,13 @@ refuse "a different file with the same name is refused (immutable pool)" "$REPO"
 echo "== installing with spk"
 cat > "$W/spk-wrap" <<WRAP
 #!/bin/bash
-exec sudo -n env SPK_REPO_CONF="\$SPK_REPO_CONF" SPK_ROOT="\$SPK_ROOT" SPK_CACHE_DIR="\$SPK_CACHE_DIR" $SPK "\$@"
+exec sudo -n env SPK_REPO_DIR="\$SPK_REPO_DIR" SPK_ROOT="\$SPK_ROOT" SPK_CACHE_DIR="\$SPK_CACHE_DIR" $SPK "\$@"
 WRAP
 chmod +x "$W/spk-wrap"
-conf() { printf 'channel: rolling\nrepos:\n  - name: rolling\n    baseurl: "file://%s"\n    channel: rolling\n    gpgkey: "%s"\n' "$1" "$W/key.asc" > "$2"; }
-conf "$SMECHOS_REPO_SITE/rolling/\$basearch" "$W/conf.yaml"
-export SPK_REPO_CONF=$W/conf.yaml SPK_ROOT=$W/root SPK_CACHE_DIR=$W/cache
+# spk reads standard .repo files from a directory
+conf() { mkdir -p "$2"; printf '[rolling]\nname=test\nbaseurl=file://%s\nenabled=1\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=file://%s\n' "$1" "$W/key.asc" > "$2/test.repo"; }
+conf "$SMECHOS_REPO_SITE/rolling/\$basearch" "$W/repos"
+export SPK_REPO_DIR=$W/repos SPK_ROOT=$W/root SPK_CACHE_DIR=$W/cache
 mkdir -p "$SPK_ROOT"; rpm --root "$SPK_ROOT" --initdb 2>/dev/null
 check "spk installs app (and libfoo) from the pool" "$W/spk-wrap" -y install app
 check "libfoo 1.0 is installed" rpm --root "$SPK_ROOT" -q libfoo-1.0
@@ -79,15 +80,36 @@ check "spk upgrade picks up 1.1" "$W/spk-wrap" -y upgrade
 check "libfoo is now 1.1" rpm --root "$SPK_ROOT" -q libfoo-1.1
 
 echo "== snapshot (rollback)"
-conf "$SMECHOS_REPO_SITE/snapshots/20261218/rolling/\$basearch" "$W/conf-snap.yaml"
+conf "$SMECHOS_REPO_SITE/snappy/20261218/rolling/\$basearch" "$W/repos-snap"
 mkdir -p "$W/root2"; rpm --root "$W/root2" --initdb 2>/dev/null
-check "installing from the snapshot gives the old libfoo" env SPK_REPO_CONF="$W/conf-snap.yaml" SPK_ROOT="$W/root2" SPK_CACHE_DIR="$W/cache2" "$W/spk-wrap" -y install app
+check "installing from the snapshot gives the old libfoo" env SPK_REPO_DIR="$W/repos-snap" SPK_ROOT="$W/root2" SPK_CACHE_DIR="$W/cache2" "$W/spk-wrap" -y install app
 check "the snapshot's libfoo is 1.0" rpm --root "$W/root2" -q libfoo-1.0
+
+echo "== snapshot window"
+check "libbar goes to rolling-testing (it is in flight)" "$REPO" add rolling-testing "$ARCH" "$W"/libbar-1.0-*.rpm
+check "window status lists it as not graduated" bash -c "'$REPO' window status '$ARCH' | grep -q libbar"
+check "open a snapshot window" "$REPO" window open "$ARCH"
+refuse "a second window cannot be opened" "$REPO" window open "$ARCH"
+refuse "intake into rolling-testing is paused during the window" "$REPO" add rolling-testing "$ARCH" "$W"/libbaz-1.0-*.rpm
+refuse "the window cannot close while a package is in flight" "$REPO" window close "$ARCH"
+refuse "so no snapshot exists yet" test -e "$SMECHOS_REPO_SITE/snappy/20261219"
+check "libbar graduates to rolling (promotion continues in the window)" "$REPO" promote rolling-testing rolling "$ARCH" libbar
+check "nothing is in flight now" bash -c "'$REPO' window status '$ARCH' | grep -q 'nothing, a snapshot can be taken'"
+check "the window closes with a snapshot of both branches" env SMECHOS_REPO_SNAPSHOT_LABEL=20261219 "$REPO" window close "$ARCH"
+check "snapshot of rolling exists" test -f "$SMECHOS_REPO_SITE/snappy/20261219/rolling/$ARCH/repodata/repomd.xml.asc"
+check "snapshot of rolling-testing exists" test -f "$SMECHOS_REPO_SITE/snappy/20261219/rolling-testing/$ARCH/repodata/repomd.xml.asc"
+refuse "no partial snapshot is left behind" bash -c "ls -d '$SMECHOS_REPO_SITE'/snappy/*/*/*.partial"
+refuse "there is no window to close any more" "$REPO" window close "$ARCH"
+check "intake resumes after the window" "$REPO" add rolling-testing "$ARCH" "$W"/libbaz-1.0-*.rpm
+check "an expired window takes no snapshot" bash -c "SMECHOS_REPO_WINDOW_HOURS=0 '$REPO' window open '$ARCH' >/dev/null; ! SMECHOS_REPO_SNAPSHOT_LABEL=20261220 '$REPO' window close '$ARCH'"
+refuse "and there is no snapshot for it" test -e "$SMECHOS_REPO_SITE/snappy/20261220"
+check "intake works after the expired window" "$REPO" add rolling-testing "$ARCH" "$W"/libbaz-1.0-*.rpm
+check "an aborted window takes no snapshot either" bash -c "'$REPO' window open '$ARCH' >/dev/null && '$REPO' window abort '$ARCH' >/dev/null"
 
 echo "== trust"
 cp -r "$SMECHOS_REPO_SITE" "$W/site-tampered"; sed -i 's/<revision>/<revision>9/' "$W/site-tampered/rolling/$ARCH/repodata/repomd.xml"
-conf "$W/site-tampered/rolling/\$basearch" "$W/conf-tampered.yaml"
-refuse "tampered metadata is refused by spk" env SPK_REPO_CONF="$W/conf-tampered.yaml" SPK_CACHE_DIR="$W/cache3" "$W/spk-wrap" update
+conf "$W/site-tampered/rolling/\$basearch" "$W/repos-tampered"
+refuse "tampered metadata is refused by spk" env SPK_REPO_DIR="$W/repos-tampered" SPK_CACHE_DIR="$W/cache3" "$W/spk-wrap" update
 if command -v rclone >/dev/null; then
   check "sync dry run works" "$REPO" sync "$W/remote-test"
 else

@@ -11,6 +11,21 @@ smechos-repo list rolling x86_64
 smechos-repo sync hetzner:smechos-rpm-storage          # dry run; add --apply to upload (standalone mode)
 ```
 
+## Snapshot window
+
+A Snappy snapshot is taken only when every package in `rolling-testing` has graduated to `rolling`, so it is never half-baked
+with mixed versions. Rawhide never sits still, so the quiet point is made with a window:
+
+```
+smechos-repo window open <arch>      pause intake into rolling-testing (promotion into rolling continues)
+smechos-repo window status <arch>    what is still in flight, and the deadline (SMECHOS_REPO_WINDOW_HOURS, default 12)
+smechos-repo window close <arch>     snapshot both branches into snappy/<date>/ if nothing is in flight; refused otherwise
+smechos-repo window abort <arch>     close the window without a snapshot
+```
+
+A snapshot is written beside its final place and renamed at the end, so an interrupted one leaves nothing. A window that
+passes its deadline takes no snapshot and intake resumes. `smechos-release` gets built per snapshot separately (flavor `snappy`).
+
 ## Layout
 
 Object storage has no hardlinks or symlinks, so packages are stored once and every branch points at them:
@@ -19,7 +34,7 @@ Object storage has no hardlinks or symlinks, so packages are stored once and eve
 pool/<letter>/<name>/<file>.rpm          every package, once
 rolling-testing/<arch>/repodata/         metadata of a branch; locations are ../../pool/...
 rolling/<arch>/repodata/
-snapshots/<label>/<branch>/<arch>/...    metadata only
+snappy/<label>/<branch>/<arch>/...       immutable snapshots, metadata only
 ```
 
 A branch is a list of packages (like a Koji tag). Promotion edits lists, so `rolling` carries exactly the bytes
