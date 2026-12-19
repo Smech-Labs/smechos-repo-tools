@@ -6,7 +6,7 @@ finished (succeeded or failed). Failures are logged and do not stop the run; the
 superseded later by a fixed recipe. Resumable: packages that already succeeded in the
 project are skipped.
 
-usage: drive.py <plan.json> <wave-from> <wave-to> [copr-project] [--which base|kde]
+usage: [REBUILD_BEFORE=<build id>] drive.py <plan.json> <wave-from> <wave-to> [copr-project] [--which base|kde]
 """
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 
@@ -75,8 +75,11 @@ def main():
     if os.environ.get("GATE_BUILD"):
         gate(owner, proj, int(os.environ["GATE_BUILD"]), os.environ.get("GATE_PKG", "bash"))
     for n in range(lo, min(hi, len(waves) - 1) + 1):
+        # REBUILD_BEFORE=<build id>: succeeded builds with a lower id do not count, so they are built again
+        # (used for builds made before the honest-changelog fix in srpm-script.sh).
+        cutoff = int(os.environ.get("REBUILD_BEFORE", "0"))
         have = {b["source_package"]["name"] for b in project_builds(owner, proj)
-                if b["state"] == "succeeded" and b.get("source_package")}
+                if b["state"] == "succeeded" and b.get("source_package") and b["id"] >= cutoff}
         todo = [p for p in waves[n] if p not in have]
         log("wave", n, "packages", len(waves[n]), "to build", len(todo))
         ids = {}
