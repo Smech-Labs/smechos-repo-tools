@@ -37,6 +37,12 @@ for spec in "$D"/*.spec; do
     mv "$spec.new" "$spec"
   fi
 done
+# A package with build flavors (smechos-release) takes the flavor from FLAVOR (set by submit.sh; the literal placeholder means none).
+FLAVOR='@FLAVOR@'
+case "$FLAVOR" in @*) FLAVOR="" ;; esac
+if [ -n "$FLAVOR" ]; then
+  for spec in "$D"/*.spec; do sed -i "1i %global flavor $FLAVOR" "$spec"; done
+fi
 # Copr builds the SRPM itself from a spec and its sources found in the result directory.
 cp -a "$D"/. "$OUT"/
 rm -rf "$OUT/.git"
