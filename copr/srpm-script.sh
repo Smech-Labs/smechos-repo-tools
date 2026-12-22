@@ -7,7 +7,7 @@ set -euo pipefail
 OUT="$PWD/out"; mkdir -p "$OUT"
 W=$(mktemp -d); cd "$W"
 git clone --quiet --depth 1 --branch '@BRANCH@' '@REPO@' recipes
-D="$W/recipes/@PKG@"; cd "$D"
+D="$W/recipes/packages/@PKG@"; cd "$D"
 if [ -f sources ]; then
   while read -r line; do
     case "$line" in

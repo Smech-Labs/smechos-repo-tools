@@ -31,7 +31,7 @@ def project_builds(owner, proj):
         off += 100
 
 def submit(pkg, project):
-    repo = OVERLAY if os.path.exists(os.path.join(OVERLAY_DIR, pkg, pkg + ".spec")) else UPSTREAM
+    repo = OVERLAY if os.path.exists(os.path.join(OVERLAY_DIR, "packages", pkg, pkg + ".spec")) else UPSTREAM
     tpl = open(os.path.join(HERE, "srpm-script.sh")).read()
     for k, v in (("@REPO@", repo), ("@BRANCH@", "rolling-testing"), ("@PKG@", pkg), ("@LOOKASIDE_NAME@", pkg)):
         tpl = tpl.replace(k, v)

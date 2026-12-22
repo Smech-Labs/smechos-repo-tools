@@ -6,7 +6,7 @@ Reads the imported recipes, works out which source package provides each BuildRe
 a package lands in a later wave than every package it builds against. Cycles (glibc,
 gcc, systemd and friends) become one group that is submitted together.
 
-usage: plan.py <recipes-dir> <out.json> [rawhide-primary.xml.gz-cache-dir]
+usage: plan.py <recipes-repo> <out.json> [rawhide-primary.xml.gz-cache-dir]
 """
 import gzip, json, os, re, sys, urllib.request, xml.etree.ElementTree as ET
 
@@ -89,7 +89,7 @@ def scc(graph):
     return res
 
 def main():
-    recipes, out = sys.argv[1], sys.argv[2]
+    recipes, out = os.path.join(sys.argv[1], "packages"), sys.argv[2]
     cache = sys.argv[3] if len(sys.argv) > 3 else "/tmp/rawhide-meta"
     prov = build_map(fetch_primary(cache))
     pkgs = {}
