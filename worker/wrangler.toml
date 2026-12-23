@@ -3,6 +3,8 @@
 name = "smechos-rpm-cache"
 main = "index.js"
 compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
 
 [triggers]
 crons = ["* * * * *"]   # every minute; a run that has nothing new costs one request
