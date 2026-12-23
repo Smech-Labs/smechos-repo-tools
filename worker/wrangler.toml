@@ -9,7 +9,7 @@ crons = ["* * * * *"]   # every minute; a run that has nothing new costs one req
 
 [vars]
 ORIGIN = "https://rpm-origin.smechlabs.org"
-REPOS = "rolling/x86_64,rolling-testing/x86_64"
+REPOS = "rolling/x86_64,rolling-testing/x86_64,rolling-testing/source"
 
 [[r2_buckets]]
 binding = "MIRROR"

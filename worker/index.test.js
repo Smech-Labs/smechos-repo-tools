@@ -32,6 +32,11 @@ function fakeR2() {
   const objectOf = (key, bytes) => ({ key, size: bytes.length, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), body: new Response(bytes).body });
   return {
     store, log,
+    async list({ prefix = "", cursor } = {}) {
+      const all = [...store.keys()].filter((k) => k.startsWith(prefix)).sort();
+      const at = Number(cursor || 0), end = at + 2;   // tiny pages, so paging is exercised
+      return { objects: all.slice(at, end).map((key) => ({ key })), truncated: end < all.length, cursor: String(end) };
+    },
     async head(key) { return store.has(key) ? objectOf(key, store.get(key)) : null; },
     async get(key) { return store.has(key) ? objectOf(key, store.get(key)) : null; },
     async put(key, value, opts) {

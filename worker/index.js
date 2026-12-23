@@ -62,9 +62,9 @@ class OutOfBudget extends Error {}
 // Copy one file from the origin into R2, verifying its sha256. Skips it when it is already there.
 // `mutable` is for files whose name does not change when their content does (Pulp's repodata/primary.xml.gz): they
 // are copied again whenever repomd.xml changed, and are not marked immutable.
-async function ensureFile(env, repo, path, sha256, size, budget, stats, mutable = false) {
+async function ensureFile(env, repo, path, sha256, size, budget, stats, mutable = false, have = null) {
   const key = `${repo}/${path}`;
-  if (!mutable && (await env.MIRROR.head(key))) { stats.skipped += 1; return; }
+  if (!mutable && (have ? have.has(key) : await env.MIRROR.head(key))) { stats.skipped += 1; return; }
   const res = await originGet(env, key, budget);
   if (res.status !== 200 || !res.body) throw new Error(`origin answered ${res.status} for ${key}`);
   const length = Number(res.headers.get("Content-Length"));
@@ -77,6 +77,19 @@ async function ensureFile(env, repo, path, sha256, size, budget, stats, mutable 
   await piping;
   stats.copied += 1;
   stats.bytes += length;
+}
+
+// All keys under a prefix, 1000 per request. A head() per file would exceed the Worker's per-run request limit
+// long before a few thousand packages are done.
+async function listKeys(env, prefix) {
+  const keys = new Set();
+  let cursor;
+  do {
+    const page = await env.MIRROR.list({ prefix, cursor });
+    for (const o of page.objects) keys.add(o.key);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return keys;
 }
 
 export async function syncRepo(env, repo, requests = 45) {
@@ -103,7 +116,8 @@ export async function syncRepo(env, repo, requests = 45) {
     }
     // 2. the packages the primary metadata lists
     if (!primary.href.endsWith(".gz")) throw new Error("primary metadata is not gzip-compressed (set the repository's compression to gz)");
-    for (const p of parsePrimary(await gunzipText(primaryBytes))) await ensureFile(env, repo, p.href, p.sha256, p.size, budget, stats);
+    const have = await listKeys(env, `${repo}/`);
+    for (const p of parsePrimary(await gunzipText(primaryBytes))) await ensureFile(env, repo, p.href, p.sha256, p.size, budget, stats, false, have);
     // 3. only now the signature and repomd.xml, last
     for (const name of SIGNATURE_FILES) {
       const r = await originGet(env, `${repo}/repodata/${name}`, budget);
