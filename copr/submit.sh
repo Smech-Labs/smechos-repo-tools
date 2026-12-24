@@ -8,10 +8,12 @@ case "$WHICH" in
   overlay)  REPO=https://github.com/Smech-Labs/smechos-rpm-recipes.git ;;
   *) echo "unknown repo: $WHICH" >&2; exit 2 ;;
 esac
+# The Fedora lookaside cache is addressed by Fedora's package name.
+case "$PKG" in smech-linux) LA=kernel ;; smech-linux-firmware) LA=linux-firmware ;; *) LA=$PKG ;; esac
 T=$(mktemp); trap 'rm -f "$T"' EXIT
-sed -e "s|@REPO@|$REPO|g" -e "s|@BRANCH@|rolling-testing|g" -e "s|@PKG@|$PKG|g" -e "s|@LOOKASIDE_NAME@|$PKG|g" -e "s|@FLAVOR@|$FLAVOR|g" \
+sed -e "s|@REPO@|$REPO|g" -e "s|@BRANCH@|rolling-testing|g" -e "s|@PKG@|$PKG|g" -e "s|@LOOKASIDE_NAME@|$LA|g" -e "s|@FLAVOR@|$FLAVOR|g" \
   "$(dirname "$0")/srpm-script.sh" > "$T"
-copr-cli buildcustom --nowait \
+copr-cli buildcustom --nowait ${TIMEOUT:+--timeout "$TIMEOUT"} \
   --script "$T" --script-chroot fedora-latest-x86_64 \
   --script-builddeps "git curl rpm-build coreutils" --script-resultdir out \
   "$PROJECT"
