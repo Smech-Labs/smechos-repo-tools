@@ -17,7 +17,12 @@ if [ -f sources ]; then
       *) h=${line%% *}; f=${line#* }; f=${f# }; algo=md5; sum=md5sum ;;
     esac
     [ -z "$f" ] && continue
-    curl -fsSL --retry 3 -o "$f" "https://src.fedoraproject.org/repo/pkgs/rpms/@LOOKASIDE_NAME@/$f/$algo/$h/$f"
+    if ! curl -fsSL --retry 3 -o "$f" "https://src.fedoraproject.org/repo/pkgs/rpms/@LOOKASIDE_NAME@/$f/$algo/$h/$f"; then
+      # Not in the lookaside cache: take the spec's own Source URL. The hash check below still applies.
+      url=$(rpmspec -P ./*.spec | awk -v f="$f" '/^Source[0-9]*:/ && $2 ~ /^(https?|ftp):/ { n = split($2, a, "/"); if (a[n] == f) { print $2; exit } }')
+      [ -n "$url" ] || { echo "no source URL for $f" >&2; exit 1; }
+      curl -fsSL --retry 3 -o "$f" "$url"
+    fi
     echo "$h  $f" | $sum -c --quiet -
   done < sources
 fi
