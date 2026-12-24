@@ -1,8 +1,8 @@
 # Pulp deployment (rpm.smechlabs.org)
 
 Pulp (`pulp_rpm`) is the RPM repository manager behind `rpm.smechlabs.org`, with Caddy in front and Cloudflare
-(proxied) in front of that. This is the interim home of the repositories; Bodhi and the mirror network replace it for
-end users later, and Pulp then stays only as Copr's storage.
+(proxied) in front of that. This is the interim home of the repositories; the mirror network replaces it for
+end users later, and Pulp then stays only as Copr's storage. There is no Bodhi (see the top-level README).
 
 ```
 client -> Cloudflare (orange cloud, caches) -> Caddy (TLS; only /<branch>/<arch>/... and /keys are public) -> Pulp

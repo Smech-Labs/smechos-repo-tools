@@ -79,10 +79,16 @@ gnupg2 and sudo.
 
 ## Status of this tool
 `smechos-repo` builds and publishes a repository by itself (pool layout, branches, snapshots). The live
-`rpm.smechlabs.org` is currently served by Pulp instead (see `deploy/pulp/`), which does the same jobs as an
-RPM repository manager. When Bodhi and the mirror network replace Pulp for end users, this tool stays thin or goes.
-
-## Status of this tool
-`smechos-repo` builds and publishes a repository by itself (pool layout, branches, snapshots). The live
 `rpm.smechlabs.org` is currently served by Pulp instead (see `deploy/pulp/`), which does the same jobs as an RPM
-repository manager. When Bodhi and the mirror network replace Pulp for end users, this tool stays thin or goes.
+repository manager. When the mirror network replaces Pulp for end users, this tool stays thin or goes.
+
+## No Bodhi
+
+SmechOS does not run Bodhi, now or later. Bodhi serves stable releases through update requests and tester karma;
+SmechOS is a rolling release. Promotion from `rolling-testing` to `rolling` rests instead on:
+
+- a holding period in `rolling-testing`, longer for critical packages such as the kernel;
+- automated tests (per-package checks, install and boot, upgrade, Plasma session);
+- snapshots of `rolling`, to go back when something bad gets through.
+
+The holding period and the tests are **not automated yet**: `smechos-repo promote` moves whatever it is given.
