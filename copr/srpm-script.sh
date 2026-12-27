@@ -42,6 +42,15 @@ for spec in "$D"/*.spec; do
     mv "$spec.new" "$spec"
   fi
 done
+# %autorelease counts dist-git commits, which are not carried here, so it would say 1 and sort below Fedora's build.
+# FEDORA-RELEASE (copr/pin-release.py) holds "<version> <number>" as Fedora had it at import.
+if [ -f "$D/FEDORA-RELEASE" ]; then
+  read -r _ number < "$D/FEDORA-RELEASE"
+  case "$number" in ''|*[!0-9]*) echo "bad FEDORA-RELEASE" >&2; exit 1 ;; esac
+  for spec in "$D"/*.spec; do
+    if grep -qE '^Release[[:space:]]*:.*autorelease' "$spec"; then sed -i "1i %global _rpmautospec_release_number $number" "$spec"; fi
+  done
+fi
 # A package with build flavors (smechos-release) takes the flavor from FLAVOR (set by submit.sh; the literal placeholder means none).
 FLAVOR='@FLAVOR@'
 case "$FLAVOR" in @*) FLAVOR="" ;; esac
