@@ -32,7 +32,10 @@ fi
 for spec in "$D"/*.spec; do
   if grep -q '^%autochangelog' "$spec"; then
     commit=$(sed -n 's/^commit: //p' "$D/FEDORA-COMMIT" 2>/dev/null | head -1)
-    entry="* $(LC_ALL=C date -u +'%a %b %d %Y') SmechOS Rebuild <smech@smech.xyz> - %{?epoch:%{epoch}:}%{version}-%{release}
+    # the version written out, without the dist tag: rpmlint objects to macros in %changelog
+    evr=$(rpmspec -q --srpm --define 'dist %{nil}' --define "_sourcedir $D" --qf '%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}' "$spec" 2>/dev/null || true)
+    [ -n "$evr" ] || evr='%{?epoch:%{epoch}:}%{version}-%{release}'
+    entry="* $(LC_ALL=C date -u +'%a %b %d %Y') SmechOS Rebuild <smech@smech.xyz> - $evr
 - Rebuilt by SmechOS from Fedora's dist-git${commit:+ commit $commit}; rpmautospec history is not carried into this repository."
     if grep -q '^%changelog' "$spec"; then
       awk -v e="$entry" '/^%autochangelog/ {print e; next} {print}' "$spec" > "$spec.new"
