@@ -1,8 +1,6 @@
 #!/bin/bash
-# Runs inside Copr's "custom" source build. Makes an SRPM from a SmechOS recipe directory:
-# clones the recipe repo, downloads the source archives from Fedora's lookaside cache and
-# verifies them against the hashes in the recipe's `sources` file, then leaves the spec and sources in the result directory for Copr to turn into an SRPM.
-# Variables are substituted by copr/submit.sh before upload: @REPO@ @BRANCH@ @PKG@ @LOOKASIDE_NAME@
+# Copr custom source method: clone the recipe, fetch and verify its sources, leave spec + sources in out/.
+# copr/submit.sh fills in the @...@ values. Keep under 4 kB (Copr's limit).
 set -euo pipefail
 OUT="$PWD/out"; mkdir -p "$OUT"
 W=$(mktemp -d); cd "$W"
@@ -26,13 +24,11 @@ if [ -f sources ]; then
     echo "$h  $f" | $sum -c --quiet -
   done < sources
 fi
-# rpmautospec builds the changelog from git history, which this repository does not carry (one commit per import).
-# Without it, %autochangelog expands to a placeholder entry ("John Doe <packager@example.com> ... local build"), and a
-# spec that has %autochangelog but no %changelog line (authselect, libvorbis) does not parse. Write an honest entry.
+# No git history here, so replace %autochangelog with an honest entry.
 for spec in "$D"/*.spec; do
   if grep -q '^%autochangelog' "$spec"; then
     commit=$(sed -n 's/^commit: //p' "$D/FEDORA-COMMIT" 2>/dev/null | head -1)
-    # the version written out, without the dist tag: rpmlint objects to macros in %changelog
+    # version written out: rpmlint objects to macros in %changelog
     evr=$(rpmspec -q --srpm --define 'dist %{nil}' --define "_sourcedir $D" --qf '%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}' "$spec" 2>/dev/null || true)
     [ -n "$evr" ] || evr='%{?epoch:%{epoch}:}%{version}-%{release}'
     entry="* $(LC_ALL=C date -u +'%a %b %d %Y') SmechOS Rebuild <smech@smech.xyz> - $evr
@@ -45,8 +41,7 @@ for spec in "$D"/*.spec; do
     mv "$spec.new" "$spec"
   fi
 done
-# %autorelease counts dist-git commits, which are not carried here, so it would say 1 and sort below Fedora's build.
-# FEDORA-RELEASE (copr/pin-release.py) holds "<version> <number>" as Fedora had it at import.
+# %autorelease would give 1; use Fedora's number (copr/pin-release.py).
 if [ -f "$D/FEDORA-RELEASE" ]; then
   read -r _ number < "$D/FEDORA-RELEASE"
   case "$number" in ''|*[!0-9]*) echo "bad FEDORA-RELEASE" >&2; exit 1 ;; esac
